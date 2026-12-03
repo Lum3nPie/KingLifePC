@@ -299,6 +299,7 @@ internal sealed class MainForm : Form
         var settings = Btn(T("settings"), (_, _) => { using var f = new SettingsForm(layout); f.ShowDialog(this); });
         settings.Margin = new Padding(0, 0, 6, 0);
         row.Controls.Add(settings);
+        row.Controls.Add(Btn(T("texture_packs"), (_, _) => { using var f = new TexturePackForm(layout); f.ShowDialog(this); }));
         row.Controls.Add(Btn(T("add_dlc"), (_, _) => AddDlc(layout)));
         if (dlc > 0) row.Controls.Add(Btn(T("remove_dlc"), (_, _) => RemoveDlc(layout)));
         row.Controls.Add(Btn(T("open_folder"), (_, _) => Process.Start(new ProcessStartInfo { FileName = layout.Root, UseShellExecute = true })));

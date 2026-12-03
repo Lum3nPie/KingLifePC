@@ -1,4 +1,4 @@
-# KingLife: My Life as a King PC port (v0.9)
+# KingLife: My Life as a King PC port (v1.1)
 
 A native Windows build of *My Life as a King* (WiiWare, PAL, `WFCP`), made by **static
 recompilation**: the game's PowerPC code is translated to C++ by
@@ -16,7 +16,7 @@ reuses the foreign-game patches of
 [HarvestMoonAnimalParadeRecomp](https://github.com/RodoLy/HarvestMoonAnimalParadeRecomp) (GPL-3.0).
 The decompilation in the rest of this repository keeps its own licence.
 
-## What works (v0.9)
+## What works (v1.1)
 
 - Boots to the title screen, new game, prologue and play.
 - Controls: any pad (Xbox Series, DualSense...) through SDL, keyboard, mouse as the pointer. The
@@ -31,6 +31,13 @@ The decompilation in the rest of this repository keeps its own licence.
   at their normal speed, without frame interpolation. `LIFEKING_FPS=<rate>` overrides the setting.
   It needs a patched copy of the data archive, the same for every rate, which `build.ps1` makes from
   your own content 2 into `port/lifeking-mod60` (see `docs/NOTES.md`).
+- New in v1.1: the title screen ("Press A" blink, menu fades) and the demo run at the correct speed
+  above 30 FPS.
+- **Texture packs and texture dumps** (new in v1.1): F10 > Video > Textures chooses the active pack
+  (live) and turns the PNG dump of the game's textures on or off. Folders and file names are in
+  [`texture-pack.md`](texture-pack.md). The KingLife launcher can build a pack from your own game
+  files with an AI upscaler.
+- The game text is English only in v1.1 (the language choice is disabled).
 - The app is called **KingLife** (`KingLife.exe`, blue crystal icon drawn by `tools/make_icon.py`); the
   window shows "KingLife <version>", written once in `runtime/include/lifeking_version.h`.
 

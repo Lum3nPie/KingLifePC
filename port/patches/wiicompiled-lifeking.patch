@@ -1328,7 +1328,7 @@ index e3ba175..2b5bca9 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..47a029c
+index 0000000..8aef929
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,10 @@
@@ -1336,7 +1336,7 @@ index 0000000..47a029c
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "1.0"
++#define LIFEKING_VERSION "1.1"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 +
 +// KingLife 1.0: the game text is English only. The language choice (F10, Options > Interface) is
@@ -1408,7 +1408,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..4c12958 100644
+index ea5a12b..d2c9a72 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -20,6 +20,7 @@
@@ -1429,9 +1429,16 @@ index ea5a12b..4c12958 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -51,6 +55,35 @@ struct RuntimeUserConfig {
+@@ -50,7 +54,42 @@ struct RuntimeUserConfig {
+     std::optional<bool> disableCopyFilter;
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
++    // Texture packs: name of the active pack folder ("" = off), pack root override,
++    // memory limit for loaded pack textures, load logging.
++    std::optional<std::string> texturePack;
++    std::optional<std::string> texturePackDir;
++    std::optional<int64_t> texturePackBudgetMb;
++    std::optional<bool> texturePackLog;
      std::optional<bool> showFps;
 +    // [video] max_detail: models always at their most detailed level (My Life as a King: the game's
 +    // own "always high" LOD distances, lifeking_natives.cpp).
@@ -1465,7 +1472,7 @@ index ea5a12b..4c12958 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,11 +119,20 @@ struct RuntimeUserConfig {
+@@ -86,11 +125,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1486,7 +1493,7 @@ index ea5a12b..4c12958 100644
      // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
      std::optional<bool> motionTrick;
      std::optional<int32_t> motionTrickSensitivity;
-@@ -139,13 +181,37 @@ inline std::string Trim(std::string_view text) {
+@@ -139,13 +187,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1525,7 +1532,7 @@ index ea5a12b..4c12958 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +234,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +240,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1534,7 +1541,7 @@ index ea5a12b..4c12958 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +253,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +259,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1548,10 +1555,34 @@ index ea5a12b..4c12958 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -298,6 +371,10 @@ inline void EnsureConfigFile() {
-               "# replacement would need. Both are read once, at startup.\n"
-               "texture_replacements = false\n"
-               "texture_dumps = false\n\n"
+@@ -290,14 +369,26 @@ inline void EnsureConfigFile() {
+               "gx_worker = true\n"
+               "disable_copy_filter = true\n"
+               "show_fps = true\n"
+-              "# Dolphin-style custom textures. When enabled, the renderer indexes\n"
+-              "# texture_replacements/ next to this file at startup and substitutes\n"
+-              "# any tex1_<W>x<H>_<hash>[_<tlut hash>]_<format>.dds or .png it finds\n"
+-              "# there for the matching game texture. texture_dumps writes every\n"
+-              "# unmatched texture to Cache/texture_dumps under the name a\n"
+-              "# replacement would need. Both are read once, at startup.\n"
+-              "texture_replacements = false\n"
+-              "texture_dumps = false\n\n"
++              "# Texture packs (Dolphin-style names). Each folder in texture_packs/\n"
++              "# next to this file is one pack. texture_pack is the name of the\n"
++              "# active pack folder (\"\" = off). A pack holds any number of\n"
++              "# tex1_<W>x<H>_<hash>[_<tlut hash>]_<format>.png or .dds files, in\n"
++              "# any subfolders. texture_dumps writes each texture that the pack\n"
++              "# does not replace to texture_dumps/ as PNG, under the name a\n"
++              "# replacement must have. Both can be changed live in F10 > Video.\n"
++              "# texture_pack_dir moves the texture_packs folder,\n"
++              "# texture_pack_budget_mb limits the memory for loaded pack textures\n"
++              "# (0 = 4096) and texture_pack_log logs each pack texture it loads.\n"
++              "# texture_replacements = true loads the old texture_replacements/\n"
++              "# folder at startup when no pack is chosen.\n"
++              "texture_pack = \"\"\n"
++              "texture_dumps = false\n"
++              "texture_pack_budget_mb = 0\n"
++              "texture_replacements = false\n\n"
 +              "[console]\n"
 +              "# The language the console reports to the game: english, spanish, french,\n"
 +              "# german or italian. Read once, at startup.\n"
@@ -1559,7 +1590,7 @@ index ea5a12b..4c12958 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -400,6 +477,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +491,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      }
  
      config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
@@ -1567,7 +1598,7 @@ index ea5a12b..4c12958 100644
      config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
      if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
          config.motionTrickSensitivity = *value;
-@@ -439,6 +517,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +531,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1578,7 +1609,7 @@ index ea5a12b..4c12958 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,6 +546,62 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,8 +560,68 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1640,8 +1671,14 @@ index ea5a12b..4c12958 100644
 +    config.fastForwardButton = FindConfigValue<std::string>(document, "speed", "fast_forward_button");
      config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
      config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
++    config.texturePack = FindConfigValue<std::string>(document, "video", "texture_pack");
++    config.texturePackDir = FindConfigValue<std::string>(document, "video", "texture_pack_dir");
++    config.texturePackBudgetMb = FindConfigValue<int64_t>(document, "video", "texture_pack_budget_mb");
++    config.texturePackLog = FindConfigValue<bool>(document, "video", "texture_pack_log");
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
-@@ -618,6 +756,14 @@ inline std::string FormatString(std::string_view value) {
+         value && (*value & ~0x10u) == 0) {
+         config.disabledPostProcessingPaths = *value & 0x10u;
+@@ -618,6 +774,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1656,7 +1693,7 @@ index ea5a12b..4c12958 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +811,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +829,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1671,7 +1708,7 @@ index ea5a12b..4c12958 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +834,105 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +852,115 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -1701,6 +1738,16 @@ index ea5a12b..4c12958 100644
 +inline bool SetFastForwardButton(std::string value) {
 +    Mutable().fastForwardButton = value;
 +    return WriteSetting("speed", "fast_forward_button", FormatString(value));
++}
++
++inline bool SetTexturePack(std::string value) {
++    Mutable().texturePack = value;
++    return WriteSetting("video", "texture_pack", FormatString(value));
++}
++
++inline bool SetTextureDumps(bool value) {
++    Mutable().textureDumps = value;
++    return WriteSetting("video", "texture_dumps", value ? "true" : "false");
 +}
 +
  inline bool SetShowFps(bool value) {
@@ -1777,7 +1824,7 @@ index ea5a12b..4c12958 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -719,6 +967,20 @@ inline bool SetRumbleEnabled(bool value) {
+@@ -719,6 +995,20 @@ inline bool SetRumbleEnabled(bool value) {
      return WriteSetting("controller", "rumble", value ? "true" : "false");
  }
  
@@ -1798,7 +1845,7 @@ index ea5a12b..4c12958 100644
  inline bool MotionTrickEnabled(bool fallback = false) {
      return Get().motionTrick.value_or(fallback);
  }
-@@ -848,6 +1110,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1138,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1809,7 +1856,7 @@ index ea5a12b..4c12958 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1245,124 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1273,124 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -1934,7 +1981,39 @@ index ea5a12b..4c12958 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -1036,7 +1416,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -993,6 +1401,31 @@ inline bool TextureDumps(bool fallback = false) {
+     return Get().textureDumps.value_or(fallback);
+ }
+ 
++inline std::string TexturePack(std::string fallback = "") {
++    return Get().texturePack.value_or(std::move(fallback));
++}
++
++// Folder that holds one subfolder per texture pack.
++inline std::filesystem::path TexturePacksDirectory() {
++    if (const auto& dir = Get().texturePackDir; dir && !dir->empty()) {
++        return std::filesystem::path(std::u8string(dir->begin(), dir->end()));
++    }
++    return ApplicationDataDirectory() / "texture_packs";
++}
++
++inline std::filesystem::path TextureDumpsDirectory() {
++    return ApplicationDataDirectory() / "texture_dumps";
++}
++
++inline uint64_t TexturePackBudgetBytes() {
++    const int64_t mb = std::clamp<int64_t>(Get().texturePackBudgetMb.value_or(0), 0, int64_t{1} << 20);
++    return static_cast<uint64_t>(mb) * 1024u * 1024u;
++}
++
++inline bool TexturePackLog() {
++    return Get().texturePackLog.value_or(false);
++}
++
+ inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
+     return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
+ }
+@@ -1036,7 +1469,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -1955,6 +2034,16 @@ index ea5a12b..4c12958 100644
  }
  
  /// The canonical Retro Rewind installation the frontend owns, or "" when none is recorded.
+@@ -1102,6 +1547,9 @@ inline void LogLoadedConfig() {
+             if (config.textureDumps) {
+                 std::cout << " texture_dumps=" << (*config.textureDumps ? "true" : "false");
+             }
++            if (config.texturePack) {
++                std::cout << " texture_pack=\"" << *config.texturePack << "\"";
++            }
+             if (config.audioVolume) {
+                 std::cout << " audio_volume=" << *config.audioVolume;
+             }
 diff --git a/runtime/include/settings_overlay.h b/runtime/include/settings_overlay.h
 index 631eb3a..b8b1c47 100644
 --- a/runtime/include/settings_overlay.h
@@ -12593,10 +12682,10 @@ index 0000000..ff481ef
 +void LifeKing_MenuMouseNoteDraw(uint32_t pane, uint32_t drawInfo);
 diff --git a/runtime/src/hle/lifeking_natives.cpp b/runtime/src/hle/lifeking_natives.cpp
 new file mode 100644
-index 0000000..565eed3
+index 0000000..524483d
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_natives.cpp
-@@ -0,0 +1,664 @@
+@@ -0,0 +1,699 @@
 +// Natives for My Life as a King (WiiWare PAL, WFCPGD): functions of its own SDK build that need a
 +// host-side answer. Registered only while WFCPGD runs (FOREIGN_GAME_NATIVE, see hle_stubs.h).
 +
@@ -13261,6 +13350,41 @@ index 0000000..565eed3
 +    }
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800CB040, LifeKing_MenuAnimeUpdate);
++
++// --- Menu object blink and alpha fades above 30 FPS --------------------------------------------------
++// A menu object (pane or text; flags +0x6C, alpha +0x48, its alpha fade's target +0x4C and step per
++// frame +0x50) is updated once per frame by 0x80092F9C: the fade adds its step (set for 30 FPS by
++// setObjectAlphaFade), and a blinking object ("Press A Button to Start", flag 0x10) takes its alpha from
++// a 46-frame cycle of the menu manager's frame counter (system object +0xF20). Above 30 FPS the update
++// runs with the step scaled to 30/N and the counter read as the count of 30 FPS frames.
++namespace {
++constexpr uint32_t kMenuFrameCounter = kSystem + 0xF20u;
++}
++extern "C" void LifeKing_MenuObjectUpdate(CpuContext* ctx) {
++    if (!LifeKing60Hz()) {
++        GuestFunctions::BaseTranslation(0x80092F9Cu)(ctx);
++        return;
++    }
++    const uint32_t object = ctx->gpr[3];
++    const uint32_t counter = Memory::Read32(kMenuFrameCounter);
++    const uint32_t counter30 = static_cast<uint32_t>(static_cast<uint64_t>(counter) * 30u / static_cast<uint32_t>(GameFps()));
++    Memory::Write32(kMenuFrameCounter, counter30);
++    const uint32_t stepBits = Memory::Read32(object + 0x50u);
++    float step;
++    std::memcpy(&step, &stepBits, sizeof(step));
++    const float scaled = step * StepScale();
++    uint32_t scaledBits;
++    std::memcpy(&scaledBits, &scaled, sizeof(scaledBits));
++    Memory::Write32(object + 0x50u, scaledBits);
++    GuestFunctions::BaseTranslation(0x80092F9Cu)(ctx);
++    if (Memory::Read32(object + 0x50u) == scaledBits) {
++        Memory::Write32(object + 0x50u, stepBits);
++    }
++    if (Memory::Read32(kMenuFrameCounter) == counter30) {
++        Memory::Write32(kMenuFrameCounter, counter);
++    }
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 80092F9C, LifeKing_MenuObjectUpdate);
 diff --git a/runtime/src/hle/lifeking_options.cpp b/runtime/src/hle/lifeking_options.cpp
 new file mode 100644
 index 0000000..cd28f6b
@@ -15893,7 +16017,7 @@ index 0000000..5467b9c
 +} // namespace LifeKingProfiler
 +#endif
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 56bec9f..f018a12 100644
+index 56bec9f..4600dde 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -15975,7 +16099,15 @@ index 56bec9f..f018a12 100644
  #include "abi_bridge.h"
  #include "audio_backend.h"
  #include "boot_race.h"
-@@ -868,10 +929,13 @@ void RuntimeAuroraLogCallback(AuroraLogLevel level, const char* module,
+@@ -67,6 +128,7 @@
+ #include "system_bridge.h"
+ #include "ppc_runtime.h"
+ #include "aurora_events.h"
++#include "texture_packs.h"
+ #include "wiimote_host.h"
+ #include "discord_presence.h"
+ #include "steam_input_layout.h"
+@@ -868,10 +930,13 @@ void RuntimeAuroraLogCallback(AuroraLogLevel level, const char* module,
  }
  
  const TranslatedFunctionInfo* ResolveEntry() {
@@ -15991,7 +16123,7 @@ index 56bec9f..f018a12 100644
          throw std::runtime_error(oss.str());
      }
      return entry;
-@@ -978,6 +1042,20 @@ void ReportStructuredException(EXCEPTION_POINTERS* info) {
+@@ -978,6 +1043,20 @@ void ReportStructuredException(EXCEPTION_POINTERS* info) {
      const auto faultAddress = reinterpret_cast<uintptr_t>(record->ExceptionAddress);
      std::cerr << std::hex << std::uppercase;
      RT_LOG(RT_TAG_RUNTIME) << "Fault address: 0x" << faultAddress << std::dec << std::nouppercase << std::endl;
@@ -16012,7 +16144,7 @@ index 56bec9f..f018a12 100644
  
      if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
          const auto accessType = record->ExceptionInformation[0];
-@@ -1067,6 +1145,14 @@ LONG CALLBACK SehLogger(EXCEPTION_POINTERS* info) {
+@@ -1067,6 +1146,14 @@ LONG CALLBACK SehLogger(EXCEPTION_POINTERS* info) {
      if ((info->ExceptionRecord->ExceptionCode & 0x20000000u) != 0) {
          return EXCEPTION_CONTINUE_SEARCH;
      }
@@ -16027,7 +16159,7 @@ index 56bec9f..f018a12 100644
      return ReportFatalSehAndExit(info);
  }
  
-@@ -1402,7 +1488,8 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1402,7 +1489,8 @@ int RuntimeMain(int argc, char** argv) {
          auroraConfig.logCallback = &RuntimeAuroraLogCallback;
          auroraConfig.logLevel = LOG_DEBUG;
          RuntimeConfigFile::MigrateLegacyForceAspect();
@@ -16037,7 +16169,28 @@ index 56bec9f..f018a12 100644
          const bool forceAspect = RuntimeConfigFile::ForceAspectEnabled();
          auroraConfig.windowWidth = configWidescreen ? 854 : 640;
          auroraConfig.windowHeight = 480;
-@@ -1457,7 +1544,19 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1413,13 +1501,13 @@ int RuntimeMain(int argc, char** argv) {
+         auroraConfig.allowJoystickBackgroundEvents = !g_headless;
+         auroraConfig.startHidden = g_headless;
+         auroraConfig.disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
+-        // Dolphin-style custom textures. Aurora indexes <userPath>/texture_replacements
+-        // once during aurora_initialize, so both knobs only take effect on the next launch.
+-        // Dumps name each unmatched texture the way its replacement would have to be named,
+-        // which is only useful while the index is live - hence the conjunction.
+-        auroraConfig.allowTextureReplacements = RuntimeConfigFile::TextureReplacements(false);
+-        auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
+-                                         RuntimeConfigFile::TextureDumps(false);
++        // Dolphin-style custom textures. Texture packs (texture_packs/<name>) and dumps are
++        // applied after aurora_initialize by TexturePacks::Initialize and can change live
++        // from F10. The old texture_replacements/ folder is still loaded by aurora at startup
++        // when no pack is chosen.
++        auroraConfig.allowTextureReplacements = RuntimeConfigFile::TexturePack().empty() &&
++                                                RuntimeConfigFile::TextureReplacements(false);
++        auroraConfig.allowTextureDumps = false;
+         auroraConfig.vsync = RuntimeConfigFile::Vsync();
+         auroraConfig.desiredBackend = BACKEND_AUTO;
+         const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
+@@ -1457,7 +1545,19 @@ int RuntimeMain(int argc, char** argv) {
              return "unknown";
          };
  
@@ -16058,7 +16211,15 @@ index 56bec9f..f018a12 100644
          for (const auto& entry : kGraphicsBackends) {
              if (backend == entry.configName) {
                  auroraConfig.desiredBackend = entry.backend;
-@@ -1587,4 +1686,14 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1490,6 +1590,7 @@ int RuntimeMain(int argc, char** argv) {
+         UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
+                                       auroraInfo.windowSize.native_fb_height);
+         settings_overlay::InitializeRuntimeSettings();
++        TexturePacks::Initialize();
+         if (!g_headless) {
+             SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
+                                          RuntimeConfigFile::SteamInputAppId());
+@@ -1587,4 +1688,14 @@ int RuntimeMain(int argc, char** argv) {
  int main(int argc, char** argv) {
      return RuntimeMain(argc, argv);
  }
@@ -16494,7 +16655,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..7cb6617 100644
+index 6c2083a..ebd229b 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,11 @@
@@ -16509,16 +16670,18 @@ index 6c2083a..7cb6617 100644
  #include "gx_worker.h"
  #include "audio_backend.h"
  #include "aurora_events.h"
-@@ -9,6 +16,8 @@
+@@ -9,7 +16,10 @@
  #include "game_graphics_options.h"
  #include "music_attenuation.h"
  #include "runtime_config.h"
 +#include "game_mods.h"
 +#include "hle_stubs.h"
  #include "runtime_log.h"
++#include "texture_packs.h"
  #include "wiimote_host.h"
  
-@@ -21,6 +30,9 @@
+ #include <imgui.h>
+@@ -21,6 +31,9 @@
  #include <SDL3/SDL_timer.h>
  
  #include <array>
@@ -16528,7 +16691,7 @@ index 6c2083a..7cb6617 100644
  #include <algorithm>
  #include <atomic>
  #include <cctype>
-@@ -29,6 +41,7 @@
+@@ -29,6 +42,7 @@
  #include <cmath>
  #include <cstdint>
  #include <cstdio>
@@ -16536,7 +16699,7 @@ index 6c2083a..7cb6617 100644
  #include <limits>
  #include <iostream>
  #include <string>
-@@ -44,11 +57,13 @@
+@@ -44,11 +58,13 @@
  #include <dolphin/pad.h>
  
  extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
@@ -16550,7 +16713,7 @@ index 6c2083a..7cb6617 100644
  
  // Defined in runtime/src/hle/audio/ax_mix.cpp. That header is private to the HLE
  // directory and is not on this target's include path.
-@@ -56,8 +71,12 @@ namespace AxDspHle {
+@@ -56,8 +72,12 @@ namespace AxDspHle {
  void SetMixWorkerEnabled(bool enabled);
  }
  
@@ -16563,7 +16726,7 @@ index 6c2083a..7cb6617 100644
  
  const char* GraphicsApiDisplayName() {
      switch (aurora_get_backend()) {
-@@ -78,8 +97,16 @@ bool g_topBarVisible = false;
+@@ -78,8 +98,16 @@ bool g_topBarVisible = false;
  bool g_exitPromptOpen = false;
  bool g_restartPromptOpen = false;
  bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
@@ -16580,7 +16743,7 @@ index 6c2083a..7cb6617 100644
  int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
  int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
  int g_soundEffectsVolumePercent =
-@@ -92,10 +119,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+@@ -92,10 +120,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
  bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
  int g_frameInterpolationMode = [] {
      switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
@@ -16595,7 +16758,7 @@ index 6c2083a..7cb6617 100644
      default:
          return 0;
      }
-@@ -114,8 +143,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +144,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -16617,7 +16780,7 @@ index 6c2083a..7cb6617 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +218,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +219,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -16635,7 +16798,7 @@ index 6c2083a..7cb6617 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -435,7 +478,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +479,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -16656,7 +16819,7 @@ index 6c2083a..7cb6617 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +522,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +523,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -16665,7 +16828,7 @@ index 6c2083a..7cb6617 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +535,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +536,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -16684,7 +16847,7 @@ index 6c2083a..7cb6617 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +593,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +594,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -16696,7 +16859,7 @@ index 6c2083a..7cb6617 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +608,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +609,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -16708,7 +16871,7 @@ index 6c2083a..7cb6617 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +620,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +621,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -16720,7 +16883,7 @@ index 6c2083a..7cb6617 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -586,17 +654,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
+@@ -586,17 +655,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
  }
  
  void ApplyKeyboardPreset(uint32_t port) {
@@ -16753,7 +16916,7 @@ index 6c2083a..7cb6617 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +702,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +703,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -16772,7 +16935,7 @@ index 6c2083a..7cb6617 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -727,6 +809,70 @@ void DrawExpressionSettings() {
+@@ -727,6 +810,70 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -16843,7 +17006,7 @@ index 6c2083a..7cb6617 100644
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -1064,7 +1210,9 @@ void DrawControllerSettings() {
+@@ -1064,7 +1211,9 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -16853,7 +17016,7 @@ index 6c2083a..7cb6617 100644
  }
  
  void DrawAudioSettings() {
-@@ -1074,22 +1222,25 @@ void DrawAudioSettings() {
+@@ -1074,22 +1223,25 @@ void DrawAudioSettings() {
          AudioBackend::Instance().SetMasterVolume(volume);
          RuntimeConfigFile::SetAudioVolume(volume);
      }
@@ -16883,7 +17046,7 @@ index 6c2083a..7cb6617 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1114,6 +1265,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +1266,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -16893,7 +17056,7 @@ index 6c2083a..7cb6617 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1298,207 @@ void DrawAudioSettings() {
+@@ -1144,24 +1299,254 @@ void DrawAudioSettings() {
      }
  }
  
@@ -16988,10 +17151,7 @@ index 6c2083a..7cb6617 100644
 +                std::find(installed.begin(), installed.end(), choice.configName) != installed.end()) {
 +                choices.push_back(choice);
 +            }
-         }
--        if (ImGui::Selectable("4:3", !g_widescreen)) {
--            g_widescreen = false;
--            RuntimeConfigFile::SetWidescreen(false);
++        }
 +        return choices;
 +    }();
 +    static int selected = [] {
@@ -17022,12 +17182,9 @@ index 6c2083a..7cb6617 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-         }
-         ImGui::EndCombo();
-     }
--    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
--        SetMkwForceAspect(g_forceAspect);
--        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++        }
++        ImGui::EndCombo();
++    }
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    } else if (IsLifeKingGame() && LIFEKING_LANGUAGE_LOCKED) {
@@ -17072,6 +17229,59 @@ index 6c2083a..7cb6617 100644
 +    ImGui::TreePop();
 +}
 +
++// Texture packs (texture_packs/<name>) and texture dumps, both live.
++void DrawTextureSettings() {
++    static std::vector<std::string> s_packs = TexturePacks::ScanPacks();
++    const std::string active = TexturePacks::ActivePack();
++    if (ImGui::BeginCombo("Texture pack", active.empty() ? "Off" : active.c_str())) {
++        if (ImGui::IsWindowAppearing()) {
++            s_packs = TexturePacks::ScanPacks();
+         }
+-        if (ImGui::Selectable("4:3", !g_widescreen)) {
+-            g_widescreen = false;
+-            RuntimeConfigFile::SetWidescreen(false);
++        if (ImGui::Selectable("Off", active.empty()) && !active.empty()) {
++            TexturePacks::SetActivePack("");
++        }
++        for (const std::string& pack : s_packs) {
++            if (ImGui::Selectable(pack.c_str(), pack == active) && pack != active) {
++                TexturePacks::SetActivePack(pack);
++            }
+         }
+         ImGui::EndCombo();
+     }
+-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+-        SetMkwForceAspect(g_forceAspect);
+-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++    if (!active.empty()) {
++        ImGui::SameLine();
++        if (ImGui::SmallButton("Reload##texturePack")) {
++            TexturePacks::SetActivePack(active);
++        }
++        ImGui::TextDisabled("%zu replacement files. They load in the background when the game draws them.",
++                            TexturePacks::ActivePackFileCount());
++    } else {
++        ImGui::TextDisabled("Put each pack in its own folder in texture_packs.");
++    }
++    if (ImGui::Button("Open texture_packs folder")) {
++        TexturePacks::OpenFolder(TexturePacks::PacksDirectory());
++    }
++    bool dumps = TexturePacks::DumpsEnabled();
++    if (ImGui::Checkbox("Dump textures", &dumps)) {
++        TexturePacks::SetDumpsEnabled(dumps);
++    }
++    if (dumps) {
++        ImGui::TextDisabled("%zu files in texture_dumps. Each new texture is written once, as PNG.",
++                            TexturePacks::DumpedFileCount());
++    } else {
++        ImGui::TextDisabled("Writes each texture that the pack does not replace, with the name a pack needs.");
++    }
++    if (ImGui::Button("Open texture_dumps folder")) {
++        TexturePacks::OpenFolder(TexturePacks::DumpsDirectory());
++    }
++    ImGui::TextDisabled("To make a pack with the AI upscaler, use the launcher: Texture packs.");
++}
++
 +void DrawGraphicsSettings() {
 +    g_displayMode = static_cast<int>(aurora_get_display_mode());
 +    // The aspect, force-aspect and bloom settings below drive Mario Kart Wii's own screens and
@@ -17114,7 +17324,7 @@ index 6c2083a..7cb6617 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1509,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +1557,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -17124,7 +17334,7 @@ index 6c2083a..7cb6617 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1523,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +1571,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -17137,7 +17347,7 @@ index 6c2083a..7cb6617 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1547,48 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +1595,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -17189,11 +17399,13 @@ index 6c2083a..7cb6617 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1286,7 +1663,81 @@ void DrawGraphicsSettings() {
+@@ -1285,8 +1710,84 @@ void DrawGraphicsSettings() {
+     if (ImGui::Checkbox("Show FPS", &g_showFps)) {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
-     ImGui::Separator();
--    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
++    ImGui::SeparatorText("Textures");
++    DrawTextureSettings();
++    ImGui::Separator();
 +    const int minFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMinFieldOfView * 100.0f));
 +    const int maxFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMaxFieldOfView * 100.0f));
 +    if (ImGui::SliderInt("Field of view", &g_fieldOfViewPercent, minFieldOfView, maxFieldOfView, "%d%%",
@@ -17264,7 +17476,8 @@ index 6c2083a..7cb6617 100644
 +    }
 +    // Fast loading (black screens between areas go by faster) is always on. Holding a key or
 +    // button to fast-forward everything is chosen in the Controls part (DrawFastForwardSettings).
-+    ImGui::Separator();
+     ImGui::Separator();
+-    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
 +    DrawLanguageChoice();
 +    ImGui::Separator();
 +    ImGui::Text("Graphics API in use: %s", GraphicsApiDisplayName());
@@ -17272,7 +17485,7 @@ index 6c2083a..7cb6617 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1390,7 +1841,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +1891,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -17281,7 +17494,7 @@ index 6c2083a..7cb6617 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +1936,7 @@ void DrawTopBar() {
+@@ -1485,7 +1986,7 @@ void DrawTopBar() {
      ImGui::End();
      if (!ImGui::BeginMainMenuBar()) return;
  
@@ -17290,7 +17503,7 @@ index 6c2083a..7cb6617 100644
      ImGui::Separator();
      const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
          return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +1984,18 @@ void DrawTopBar() {
+@@ -1533,6 +2034,18 @@ void DrawTopBar() {
          ImGui::EndMenu();
      }
  
@@ -17309,7 +17522,7 @@ index 6c2083a..7cb6617 100644
      const ImGuiStyle& style = ImGui::GetStyle();
      const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
      const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1547,6 +2010,12 @@ void DrawTopBar() {
+@@ -1547,6 +2060,12 @@ void DrawTopBar() {
      ImGui::EndMainMenuBar();
  }
  
@@ -17322,7 +17535,7 @@ index 6c2083a..7cb6617 100644
  // Steam's desktop layout maps B to Escape on Valve controllers.
  bool ValveControllerConnected() {
      int count = 0;
-@@ -1614,8 +2083,391 @@ void ApplyInputBlockState() {
+@@ -1614,8 +2133,391 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -17714,7 +17927,7 @@ index 6c2083a..7cb6617 100644
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +2479,18 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,6 +2529,18 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -17733,7 +17946,7 @@ index 6c2083a..7cb6617 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2522,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +2572,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -17752,7 +17965,7 @@ index 6c2083a..7cb6617 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +2550,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +2600,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -17763,7 +17976,7 @@ index 6c2083a..7cb6617 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +2586,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +2636,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -17771,7 +17984,7 @@ index 6c2083a..7cb6617 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1727,11 +2600,27 @@ void Draw() noexcept {
+@@ -1727,11 +2650,27 @@ void Draw() noexcept {
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();
@@ -17923,6 +18136,230 @@ index 99f2abd..71347a4 100644
  
      if (mem1Size != 0) {
          const uint32_t mem1End = Memory::kMem1CachedBase + mem1Size;
+diff --git a/runtime/src/texture_packs.cpp b/runtime/src/texture_packs.cpp
+new file mode 100644
+index 0000000..56bb527
+--- /dev/null
++++ b/runtime/src/texture_packs.cpp
+@@ -0,0 +1,169 @@
++#include "texture_packs.h"
++
++#include "gx_worker.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++
++#include <dolphin/gx.h>
++#include <aurora/texture.hpp>
++
++#include <SDL3/SDL_error.h>
++#include <SDL3/SDL_misc.h>
++#include <SDL3/SDL_timer.h>
++
++#include <algorithm>
++#include <cctype>
++#include <cstdio>
++#include <system_error>
++
++namespace TexturePacks {
++namespace {
++
++std::string g_activePack;
++size_t g_activePackFiles = 0;
++bool g_dumpsEnabled = false;
++size_t g_dumpedFiles = 0;
++uint64_t g_dumpedFilesAt = 0;
++
++bool IsTextureFile(const std::filesystem::path& path) {
++    std::string ext = RuntimeConfigFile::PathToUtf8(path.extension());
++    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
++    return ext == ".png" || ext == ".dds";
++}
++
++size_t ApplyPack(const std::string& name) {
++    GX_SYNC_INLINE();
++    if (name.empty()) {
++        aurora::texture::set_active_replacement_directory({});
++        return 0;
++    }
++    const auto root = PacksDirectory() / std::filesystem::path(std::u8string(name.begin(), name.end()));
++    std::error_code ec;
++    if (!std::filesystem::is_directory(root, ec)) {
++        RT_LOG(RT_TAG_RUNTIME) << "texture pack \"" << name << "\" not found in "
++                               << RuntimeConfigFile::PathToUtf8(PacksDirectory()) << std::endl;
++        aurora::texture::set_active_replacement_directory({});
++        return 0;
++    }
++    const size_t count = aurora::texture::set_active_replacement_directory(root);
++    RT_LOG(RT_TAG_RUNTIME) << "texture pack \"" << name << "\": " << count << " replacement file(s)"
++                           << std::endl;
++    return count;
++}
++
++} // namespace
++
++std::filesystem::path PacksDirectory() { return RuntimeConfigFile::TexturePacksDirectory(); }
++
++std::filesystem::path DumpsDirectory() { return RuntimeConfigFile::TextureDumpsDirectory(); }
++
++void Initialize() {
++    std::error_code ec;
++    std::filesystem::create_directories(PacksDirectory(), ec);
++
++    aurora::texture::set_dump_directory(DumpsDirectory(), true);
++    aurora::texture::set_cache_budget_bytes(RuntimeConfigFile::TexturePackBudgetBytes());
++    aurora::texture::set_log_loads(RuntimeConfigFile::TexturePackLog());
++
++    g_dumpsEnabled = RuntimeConfigFile::TextureDumps(false);
++    aurora::texture::set_dumps_enabled(g_dumpsEnabled);
++
++    g_activePack = RuntimeConfigFile::TexturePack();
++    if (!g_activePack.empty()) {
++        g_activePackFiles = ApplyPack(g_activePack);
++    }
++    RT_LOG(RT_TAG_CONFIG) << "texture_packs dir=" << RuntimeConfigFile::PathToUtf8(PacksDirectory())
++                          << " pack=\"" << g_activePack << "\" dumps=" << (g_dumpsEnabled ? "true" : "false")
++                          << " dumps_dir=" << RuntimeConfigFile::PathToUtf8(DumpsDirectory()) << std::endl;
++}
++
++std::vector<std::string> ScanPacks() {
++    std::vector<std::string> packs;
++    std::error_code ec;
++    for (std::filesystem::directory_iterator it(PacksDirectory(), ec), end; !ec && it != end; it.increment(ec)) {
++        if (it->is_directory(ec)) {
++            packs.push_back(RuntimeConfigFile::PathToUtf8(it->path().filename()));
++        }
++    }
++    std::sort(packs.begin(), packs.end());
++    return packs;
++}
++
++size_t SetActivePack(const std::string& name) {
++    g_activePack = name;
++    g_activePackFiles = ApplyPack(name);
++    RuntimeConfigFile::SetTexturePack(name);
++    return g_activePackFiles;
++}
++
++const std::string& ActivePack() { return g_activePack; }
++
++size_t ActivePackFileCount() { return g_activePackFiles; }
++
++void SetDumpsEnabled(bool enabled) {
++    g_dumpsEnabled = enabled;
++    {
++        GX_SYNC_INLINE();
++        aurora::texture::set_dumps_enabled(enabled);
++    }
++    RuntimeConfigFile::SetTextureDumps(enabled);
++    g_dumpedFilesAt = 0;
++}
++
++bool DumpsEnabled() { return g_dumpsEnabled; }
++
++size_t DumpedFileCount() {
++    const uint64_t now = SDL_GetTicks();
++    if (g_dumpedFilesAt != 0 && now - g_dumpedFilesAt < 1000) {
++        return g_dumpedFiles;
++    }
++    g_dumpedFilesAt = now;
++    size_t count = 0;
++    std::error_code ec;
++    for (std::filesystem::directory_iterator it(DumpsDirectory(), ec), end; !ec && it != end; it.increment(ec)) {
++        if (it->is_regular_file(ec) && IsTextureFile(it->path())) {
++            ++count;
++        }
++    }
++    g_dumpedFiles = count;
++    return count;
++}
++
++void OpenFolder(const std::filesystem::path& path) {
++    std::error_code ec;
++    std::filesystem::create_directories(path, ec);
++    std::string generic = RuntimeConfigFile::PathToUtf8(path);
++    std::replace(generic.begin(), generic.end(), char(92), char(47));
++    std::string url = "file:///";
++    for (const unsigned char c : generic) {
++        if (std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') {
++            url.push_back(static_cast<char>(c));
++        } else {
++            char buffer[4];
++            std::snprintf(buffer, sizeof(buffer), "%%%02X", c);
++            url += buffer;
++        }
++    }
++    if (!SDL_OpenURL(url.c_str())) {
++        RT_LOG(RT_TAG_RUNTIME) << "could not open " << generic << ": " << SDL_GetError() << std::endl;
++    }
++}
++
++
++void OpenFile(const std::filesystem::path& path) {
++    std::string generic = RuntimeConfigFile::PathToUtf8(path);
++    std::replace(generic.begin(), generic.end(), char(92), char(47));
++    std::string url = "file:///";
++    for (const unsigned char c : generic) {
++        if (std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') {
++            url.push_back(static_cast<char>(c));
++        } else {
++            char buffer[4];
++            std::snprintf(buffer, sizeof(buffer), "%%%02X", c);
++            url += buffer;
++        }
++    }
++    SDL_OpenURL(url.c_str());
++}
++
++} // namespace TexturePacks
+diff --git a/runtime/src/texture_packs.h b/runtime/src/texture_packs.h
+new file mode 100644
+index 0000000..efc3ed8
+--- /dev/null
++++ b/runtime/src/texture_packs.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++// Texture packs and texture dumps (Dolphin-style file names), on top of aurora's
++// texture replacement registry (aurora-main/lib/gfx/texture_replacement.cpp).
++//
++// <user data>/texture_packs/<pack name>/...  one folder per pack, any subfolders,
++//                                           tex1_<W>x<H>[_m]_<hash>[_<tlut hash>]_<fmt>.png|.dds
++// <user data>/texture_dumps/                 dumps (PNG), same names
++//
++// One pack is active at a time; it can be changed live from the F10 overlay.
++
++#include <cstddef>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace TexturePacks {
++
++// Applies [video] texture_pack / texture_dumps / budget / log. Call once, after aurora_initialize.
++void Initialize();
++
++// Pack folder names found in TexturePacksDirectory(), sorted. Rescans the disk.
++std::vector<std::string> ScanPacks();
++
++// "" = no pack. Saves the choice. Returns the number of replacement files found in the pack.
++// Call on the game thread (it syncs with the GX worker).
++size_t SetActivePack(const std::string& name);
++const std::string& ActivePack();
++size_t ActivePackFileCount();
++
++void SetDumpsEnabled(bool enabled);
++bool DumpsEnabled();
++// Number of files in the dump folder (cached, refreshed at most once per second).
++size_t DumpedFileCount();
++
++std::filesystem::path PacksDirectory();
++std::filesystem::path DumpsDirectory();
++
++// Opens a folder in the system file browser (creates it first).
++void OpenFolder(const std::filesystem::path& path);
++void OpenFile(const std::filesystem::path& path);
++
++} // namespace TexturePacks
 diff --git a/runtime/tests/emulated_remote_tests.cpp b/runtime/tests/emulated_remote_tests.cpp
 new file mode 100644
 index 0000000..0c4e3a9

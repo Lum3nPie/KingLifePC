@@ -5,16 +5,26 @@ game from 2008. The port is a **static recompilation**, not an emulator: the gam
 translated to C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and runs on its runtime,
 with rendering through [aurora](https://github.com/encounter/aurora) (Direct3D 12 or Vulkan).
 
-Current version: **0.8**.
+Current version: **1.1**.
 
 > **No game files are in this repository, and none are distributed.** To build and play KingLife you
 > need your own dump of the game (and of its add-on content, if you want it).
 
 ## Features
 
-- **Native 60 FPS.** The game logic runs at 60 Hz, with gameplay, animations, cutscenes, effects,
-  menus and music at their normal speed, without frame interpolation. The original 30 FPS is one
-  launcher away (`LIFEKING_FPS=30`).
+- **Frame rate of your choice** (new in v0.9; native 60 FPS since v0.2). F10 and the game's Options
+  menu offer Auto (the highest rate the screen shows), 30 (the original), 60, 90 or 120 FPS, after a
+  restart. Gameplay, animations, cutscenes, effects, menus and music keep their normal speed, without
+  frame interpolation. In v1.1 the title screen ("Press A" blink, fades) and the demo also run at the
+  correct speed above 30 FPS.
+- **Texture packs and texture dumps** (new in v1.1). The port can replace the game's textures with
+  PNG or DDS files (one folder for each pack, one active pack, changed live in F10 > Video >
+  Textures), and it can write the game's textures to PNG files. See
+  [`port/texture-pack.md`](port/texture-pack.md). No texture pack comes with the port.
+- **Launcher** (new in v1.1, in `launcher/`): it installs KingLife from your own dump (it compiles
+  the game on your PC), adds the DLC, and builds an AI-upscaled texture pack from your own game
+  files ("Texture packs" button). See [`launcher/README.md`](launcher/README.md).
+- **English text.** The game text is English only in v1.1: the language choice is disabled.
 - **Controllers.** Xbox, DualSense and other SDL pads, laid out by position like a Wii Classic
   Controller: right button (Xbox B) confirms, bottom (Xbox A) cancels, left (Xbox X) calls Chime,
   top (Xbox Y) is the top view. The right stick moves the view the way it is pushed. View / Create

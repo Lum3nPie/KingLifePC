@@ -283,6 +283,12 @@ if (-not $p) { exit 3 }
 if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell rejects the staged precompiled package (exit $LASTEXITCODE)." }
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.txt') -Destination $dist
+# Texture pack builder (launcher: Texture packs > Build a texture pack). Scripts only: the kit and the
+# model are downloaded on the player's PC when they start a build.
+$texpack = Join-Path $dist 'texpack'
+[IO.Directory]::CreateDirectory($texpack) | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $repoRoot 'port\tools\texpack') -File |
+    Where-Object { $_.Extension -in '.py', '.ps1', '.md', '.txt' } | Copy-Item -Destination $texpack
 
 Step '7/8 Checking that the package holds no game code or game data'
 Test-PackageClean $dist

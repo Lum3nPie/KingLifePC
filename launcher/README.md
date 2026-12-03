@@ -11,9 +11,12 @@
   `port/tools/make_fps60_scripts.py` by `port/tools/export_launcher_rules.py`), and installs in portable mode:
   settings and saves are in `UserData` of the install folder.
 - After install: Play, Settings (Config.toml), add or remove the add-on content. Interface in English and French.
-  The game text is English only in 1.0.
+  The game text is English only in 1.1.
+- Texture packs: choose the active pack, or build one from the player's own game files with an AI upscaler
+  (`Ui/TexturePackForm.cs`, scripts in `port/tools/texpack`, copied to `texpack\` of the package and of the
+  install). The upscaler kit and model are downloaded on the player's PC when they start a build.
 
-Make the package (maintainer PC): `pwsh launcher/build/Package-KingLife.ps1 [-Zip]` → `launcher/dist/KingLife-1.0`.
+Make the package (maintainer PC): `pwsh launcher/build/Package-KingLife.ps1 [-Zip]` → `launcher/dist/KingLife-1.1`.
 
 Package notes (tested 2026-12-03 on the maintainer PC):
 
@@ -26,8 +29,8 @@ Package notes (tested 2026-12-03 on the maintainer PC):
 - Test install without the window: `"KingLife Launcher.exe" --install <dump or .wad> <folder> [--dlc <dlc>] --log <file>`.
   On this PC: about 45 s (precompiled aurora/runtime, x86-64-v3), folder and WAD dumps give the same data; the
   patched archives are byte-identical to `port/tools/make_fps60_scripts.py --out` with the same rules.
-- Release zip: `Package-KingLife.ps1 -Zip` → `launcher/dist/KingLife-1.0.zip` (about 370 MB, one top folder
-  `KingLife-1.0` with `README.txt` for players). Check an extracted copy with `-CheckOnly <folder>`. Tested:
+- Release zip: `Package-KingLife.ps1 -Zip` → `launcher/dist/KingLife-1.1.zip` (about 370 MB, one top folder
+  `KingLife-1.1` with `README.txt` for players). Check an extracted copy with `-CheckOnly <folder>`. Tested:
   Explorer's "Extract All" engine (Shell) and `Expand-Archive`, extract to and install into paths with spaces,
   minimal PATH (System32 only), no junction prepared: install in about 45 s, peak about 810 MB in the
   install folder during the build, 261 MB after.

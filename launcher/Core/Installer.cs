@@ -19,7 +19,7 @@ internal sealed class InstallRequest
 
 internal static class Installer
 {
-    public const string Version = "1.0";
+    public const string Version = "1.1";
 
     // Contents 2 to 8 are U8 archives whose files make the game's DVD tree (the game also opens content
     // 2 through ES for its scripts). On a name used twice, the first archive wins (as in the dev setup).
@@ -146,6 +146,9 @@ internal static class Installer
         var self = Environment.ProcessPath;
         if (self is null || string.Equals(Path.GetFullPath(self), target.LauncherExe, StringComparison.OrdinalIgnoreCase)) return;
         File.Copy(self, target.LauncherExe, true);
+        // The texture pack builder (texpack\texpack.ps1 + Python scripts) goes with the launcher.
+        var texpack = Path.Combine(Path.GetDirectoryName(self)!, "texpack");
+        if (Directory.Exists(texpack)) GameBuilder.CopyDirectory(texpack, Path.Combine(target.Root, "texpack"));
     }
 
     /// <summary>True when the folder can take an installation: missing, empty, or a KingLife installation.</summary>
@@ -241,7 +244,7 @@ internal static class GameBuilder
         try { Directory.Delete(work, true); } catch { /* the build folder is large but harmless; next install removes it */ }
     }
 
-    private static void CopyDirectory(string source, string destination)
+    internal static void CopyDirectory(string source, string destination)
     {
         foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
             Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, dir)));

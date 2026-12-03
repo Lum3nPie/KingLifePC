@@ -17,6 +17,35 @@ index 8422b2a..6da8641 100644
  uint32_t aurora_get_frame_interpolation_fps();
  
  // When enabled, draws whose pipeline is still compiling are skipped instead of stalling.
+diff --git a/include/aurora/texture.hpp b/include/aurora/texture.hpp
+index 6c68778..beb3559 100644
+--- a/include/aurora/texture.hpp
++++ b/include/aurora/texture.hpp
+@@ -97,6 +97,24 @@ void reload_replacement_directory(const std::filesystem::path& root, Replacement
+ 
+ bool has_replacement(const GXTexObj* obj, const GXTlutObj* tlut = nullptr);
+ 
++/// Texture dumps: every texture with no replacement is written once, under the name a
++/// replacement must have, to the dump directory. A file that already exists is kept.
++void set_dumps_enabled(bool enabled) noexcept;
++bool dumps_enabled() noexcept;
++/// Empty root = <cachePath>/texture_dumps. png=false writes RGBA8 DDS instead.
++void set_dump_directory(const std::filesystem::path& root, bool png = true) noexcept;
++std::filesystem::path dump_directory();
++/// Memory limit for loaded replacement textures (least recently used ones are freed first).
++/// 0 = default (4 GB).
++void set_cache_budget_bytes(uint64_t bytes) noexcept;
++/// Logs each replacement texture when it finishes loading.
++void set_log_loads(bool enabled) noexcept;
++size_t registration_count(const ReplacementGroup& group) noexcept;
++/// Replaces the directory loaded at startup (AuroraConfig::allowTextureReplacements) with
++/// `root`, live. An empty path unloads it. Returns the number of replacement files found.
++/// Call it with the GX worker idle.
++size_t set_active_replacement_directory(const std::filesystem::path& root);
++
+ } // namespace aurora::texture
+ 
+ #endif
 diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
 index 3f6a13a..4510516 100644
 --- a/include/dolphin/gx/GXAurora.h
@@ -107,7 +136,7 @@ index 9ea4d3f..2a5b762 100644
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..f27a9df 100644
+index d08aa8d..adf748e 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
 @@ -437,6 +437,7 @@ const AuroraEvent* update() noexcept {
@@ -118,6 +147,28 @@ index d08aa8d..f27a9df 100644
    const auto* events = window::poll_events();
    gamepad::update();
    return events;
+@@ -791,6 +792,21 @@ void end_frame() noexcept {
+ } // namespace
+ } // namespace aurora
+ 
++#ifdef AURORA_ENABLE_GX
++namespace aurora::texture {
++size_t set_active_replacement_directory(const std::filesystem::path& root) {
++  if (root.empty()) {
++    unregister_replacements(g_textureReplacements);
++    g_textureReplacements = {};
++    Log.info("Texture pack disabled");
++    return 0;
++  }
++  reload_replacement_directory(root, g_textureReplacements);
++  return g_textureReplacements.registrations.size();
++}
++} // namespace aurora::texture
++#endif
++
+ struct AuroraImguiFrame {
+   aurora::imgui::DrawData drawData;
+ };
 diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
 index 0317ace..0b12ae9 100644
 --- a/lib/dolphin/gx/GXAurora.cpp
@@ -579,6 +630,59 @@ index 64851aa..1bda2e2 100644
    wgpu::Texture snapshotColorDst;
    wgpu::TextureView snapshotDepthDst;
    wgpu::Texture snapshotNormalDst;
+diff --git a/lib/gfx/png_io.cpp b/lib/gfx/png_io.cpp
+index 9fb1379..b1d1a22 100644
+--- a/lib/gfx/png_io.cpp
++++ b/lib/gfx/png_io.cpp
+@@ -4,6 +4,7 @@
+ #include "png.h"
+ 
+ #include <cstring>
++#include <vector>
+ 
+ static aurora::Module Log("aurora::gfx::png");
+ 
+@@ -106,4 +107,29 @@ load_png_file(const std::filesystem::path& path) noexcept {
+   }
+   return parse_png_bytes(*bytes);
+ }
++bool write_rgba8_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
++                     ArrayRef<uint8_t> pixels) noexcept {
++  if (width == 0 || height == 0 || pixels.size() < static_cast<size_t>(width) * height * 4) {
++    return false;
++  }
++  png_image image{};
++  image.version = PNG_IMAGE_VERSION;
++  image.width = width;
++  image.height = height;
++  image.format = PNG_FORMAT_RGBA;
++  png_alloc_size_t size = 0;
++  if (!png_image_write_get_memory_size(image, size, 0, pixels.data(), 0, nullptr)) {
++    Log.warn("PNG encode failed for {}: {}", io::fs_path_to_string(path), image.message);
++    png_image_free(&image);
++    return false;
++  }
++  std::vector<uint8_t> encoded(size);
++  if (!png_image_write_to_memory(&image, encoded.data(), &size, 0, pixels.data(), 0, nullptr)) {
++    Log.warn("PNG encode failed for {}: {}", io::fs_path_to_string(path), image.message);
++    png_image_free(&image);
++    return false;
++  }
++  png_image_free(&image);
++  return io::write_file(path, {encoded.data(), static_cast<size_t>(size)});
+ }
++} // namespace aurora::gfx::png
+diff --git a/lib/gfx/png_io.hpp b/lib/gfx/png_io.hpp
+index 3e15fbf..e59a7e9 100644
+--- a/lib/gfx/png_io.hpp
++++ b/lib/gfx/png_io.hpp
+@@ -8,4 +8,6 @@
+ namespace aurora::gfx::png {
+ std::optional<ConvertedTexture> parse_png_bytes(ArrayRef<uint8_t> bytes) noexcept;
+ std::optional<ConvertedTexture> load_png_file(const std::filesystem::path& path) noexcept;
++bool write_rgba8_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
++                     ArrayRef<uint8_t> pixels) noexcept;
+ } // namespace aurora::gfx::png
 diff --git a/lib/gfx/presentation.cpp b/lib/gfx/presentation.cpp
 index f5550df..8eeeda4 100644
 --- a/lib/gfx/presentation.cpp
@@ -754,6 +858,180 @@ index 60c0c77..901ad7e 100644
  
  struct ConvRequest {
    GXTexFmt fmt;
+diff --git a/lib/gfx/texture_replacement.cpp b/lib/gfx/texture_replacement.cpp
+index 1a86888..6585c89 100644
+--- a/lib/gfx/texture_replacement.cpp
++++ b/lib/gfx/texture_replacement.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <charconv>
+ #include <chrono>
+ #include <condition_variable>
+@@ -42,7 +43,7 @@ namespace aurora::texture {
+ namespace {
+ constexpr Module Log{"aurora::texture"};
+ 
+-constexpr uint64_t kReplacementCacheBudgetBytes = 4294967296; // 4GB
++constexpr uint64_t kDefaultReplacementCacheBudgetBytes = 4294967296; // 4GB
+ constexpr uint64_t kReplacementWildcardTextureHash = kWildcardTextureHash;
+ constexpr uint64_t kReplacementWildcardTlutHash = kWildcardTlutHash;
+ 
+@@ -141,6 +142,11 @@ uint64_t s_replacementCacheBytes = 0;
+ uint64_t s_nextRegistrationId = 1;
+ uint64_t s_nextSequence = 1;
+ uint32_t s_sourceEntryCount = 0;
++// Runtime knobs (guarded by s_registryMutex unless atomic).
++uint64_t s_replacementCacheBudgetBytes = kDefaultReplacementCacheBudgetBytes;
++std::filesystem::path s_dumpRoot;          // empty = <cachePath>/texture_dumps
++bool s_dumpPng = true;                     // PNG dumps (false = RGBA8 DDS)
++std::atomic_bool s_logLoads{false};
+ 
+ std::mutex s_jobMutex;
+ std::condition_variable s_jobCv;
+@@ -1034,7 +1040,7 @@ void touch_cached_replacement(decltype(s_cacheByKey)::iterator it) noexcept {
+ }
+ 
+ void evict_replacement_cache_if_needed() noexcept {
+-  while (s_replacementCacheBytes > kReplacementCacheBudgetBytes && !s_replacementLru.empty()) {
++  while (s_replacementCacheBytes > s_replacementCacheBudgetBytes && !s_replacementLru.empty()) {
+     const auto key = s_replacementLru.back();
+     const auto cache = s_cacheByKey.find(key);
+     const uint64_t id = cache == s_cacheByKey.end() ? 0 : cache->second.id;
+@@ -1188,6 +1194,13 @@ find_replacement_for_key_locked(const ReplacementKey& key) noexcept {
+   return gfx::texture_replacement::ReplacementResult{.handle = std::move(handle), .id = entry->id};
+ }
+ 
++std::filesystem::path texture_dump_root_locked() {
++  if (!s_dumpRoot.empty()) {
++    return s_dumpRoot;
++  }
++  return io::fs_path_from_string(g_config.cachePath) / "texture_dumps";
++}
++
+ bool dump_editable_texture_dds(const TextureSourceKey& key, const GXTexObj_& obj) noexcept {
+   const ArrayRef texData{static_cast<const uint8_t*>(obj.data), UINT32_MAX};
+   const uint32_t texWidth = obj.width();
+@@ -1210,9 +1223,27 @@ bool dump_editable_texture_dds(const TextureSourceKey& key, const GXTexObj_& obj
+     return false;
+   }
+ 
+-  const auto dumpRoot = io::fs_path_from_string(g_config.cachePath) / "texture_dumps";
+-  const auto path = dumpRoot / format_replacement_filename(key);
+-  return gfx::dds::write_rgba8_dds(path, texWidth, texHeight, pixels.data);
++  const auto dumpRoot = texture_dump_root_locked();
++  auto filename = format_replacement_filename(key);
++  if (s_dumpPng) {
++    const size_t dot = filename.rfind('.');
++    filename = filename.substr(0, dot) + ".png";
++  }
++  const auto path = dumpRoot / filename;
++  std::error_code ec;
++  if (std::filesystem::exists(path, ec)) {
++    // Same name = same texture data: a dump from an earlier session is still valid.
++    return true;
++  }
++  if (!io::create_directories(dumpRoot)) {
++    return false;
++  }
++  const bool written = s_dumpPng ? gfx::png::write_rgba8_png(path, texWidth, texHeight, pixels.data)
++                                 : gfx::dds::write_rgba8_dds(path, texWidth, texHeight, pixels.data);
++  if (written) {
++    Log.info("texture_replacement: dumped {}", io::fs_path_to_string(path.filename()));
++  }
++  return written;
+ }
+ 
+ bool report_missing_key(const TextureSourceKey& key, const GXTexObj_& obj) noexcept {
+@@ -1220,6 +1251,14 @@ bool report_missing_key(const TextureSourceKey& key, const GXTexObj_& obj) noexc
+     return false;
+   }
+ 
++  if (s_sourceEntryCount == 0) {
++    // No pack is active: this is a dump-only pass, the candidate search would only make noise.
++    if (g_config.allowTextureDumps) {
++      dump_editable_texture_dds(key, obj);
++    }
++    return true;
++  }
++
+   Log.warn("texture_replacement: missing runtime key {}", format_source_key_for_log(key));
+ 
+   size_t loggedCandidates = 0;
+@@ -1624,9 +1663,10 @@ ReplacementGroup load_replacement_directory(const std::filesystem::path& root, R
+     return group;
+   }
+ 
+-  const auto dumpRoot = io::fs_path_from_string(g_config.cachePath) / "texture_dumps";
+-  if (g_config.allowTextureDumps && !io::create_directories(dumpRoot)) {
+-    return group;
++  std::filesystem::path dumpRoot;
++  {
++    std::lock_guard lk(s_registryMutex);
++    dumpRoot = texture_dump_root_locked();
+   }
+ 
+   std::vector<ReplacementCandidate> candidates;
+@@ -1696,6 +1736,44 @@ bool has_replacement(const GXTexObj* obj, const GXTlutObj* tlut) {
+   }
+   return gfx::texture_replacement::has_replacement(*obj_);
+ }
++void set_dumps_enabled(bool enabled) noexcept {
++  std::lock_guard lk(s_registryMutex);
++  if (g_config.allowTextureDumps == enabled) {
++    return;
++  }
++  g_config.allowTextureDumps = enabled;
++  // Textures already resolved skip the replacement lookup (and so the dump) until they are
++  // resolved again, so drop the resolved cache and the "already seen" set.
++  s_reportedMisses.clear();
++  gx::clear_static_texture_cache();
++  Log.info("Texture dumps {}", enabled ? "enabled" : "disabled");
++}
++
++bool dumps_enabled() noexcept {
++  std::lock_guard lk(s_registryMutex);
++  return g_config.allowTextureDumps;
++}
++
++void set_dump_directory(const std::filesystem::path& root, bool png) noexcept {
++  std::lock_guard lk(s_registryMutex);
++  s_dumpRoot = root;
++  s_dumpPng = png;
++}
++
++std::filesystem::path dump_directory() {
++  std::lock_guard lk(s_registryMutex);
++  return texture_dump_root_locked();
++}
++
++void set_cache_budget_bytes(uint64_t bytes) noexcept {
++  std::lock_guard lk(s_registryMutex);
++  s_replacementCacheBudgetBytes = bytes == 0 ? kDefaultReplacementCacheBudgetBytes : bytes;
++  evict_replacement_cache_if_needed();
++}
++
++void set_log_loads(bool enabled) noexcept { s_logLoads.store(enabled, std::memory_order_relaxed); }
++
++size_t registration_count(const ReplacementGroup& group) noexcept { return group.registrations.size(); }
+ } // namespace aurora::texture
+ 
+ namespace aurora::gfx::texture_replacement {
+@@ -1799,6 +1877,12 @@ StreamingStats process_streaming() noexcept {
+ 
+     gx::texture::invalidate_replacement(completion.entry.id);
+     gx::texture::invalidate_bindings();
++    if (s_logLoads.load(std::memory_order_relaxed)) {
++      Log.info("texture_replacement: loaded {} ({} bytes)",
++               completion.entry.kind == EntryKind::Virtual ? completion.entry.virtualPath
++                                                           : io::fs_path_to_string(completion.entry.path.filename()),
++               bytes);
++    }
+     ++stats.publishes;
+     stats.publishBytes += bytes;
+   }
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
 index 136ffb6..3a5547b 100644
 --- a/lib/gx/command_processor.cpp

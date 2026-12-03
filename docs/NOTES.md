@@ -83,6 +83,18 @@ Symptom: frame drops when Chime appears and while a building goes up; the game i
   - Simulation timers counted in frames (data patch): ArchParty.FRAMES_PER_STEP 60 -> 120 (adventurers came home early), city villager pop check `time % 60` -> 120, party creation check `gameTime % 90` -> 180. The displayed clock already scales (ONE_HOUR_FRAME = 21*CGetFPS). Left as is: villager AI random checks (`_algoCheckTimer % 60/150/200`, `_algoTimer % 10`), which only fire twice as often.
   - Status 2026-11-27: Liara validated gameplay, cutscenes, construction and menus at 60 FPS. Still to check: the in-game clock speed.
 - Versioning (Liara, 2026-11-27): the app is "KingLife <version>" (window title, startup screen, F10 bar), version written once in `runtime/include/lifeking_version.h` (LIFEKING_VERSION); bump it and tag `v<version>` together. v0.3 = 60 FPS fixes (keyboard cursor, adventures) + controller by position.
+- v1.1 (2026-12-03): everything since v0.9. Title screen and demo: the menu blink and fades ("Press A")
+  step at the correct speed above 30 FPS (local WiiCompiled commit e1a7e5c; two earlier attempts that
+  forced the title screen to 30 FPS were reverted). Texture packs and PNG dumps: runtime
+  `texture_packs.cpp/.h`, [video] texture_pack, texture_pack_dir, texture_pack_budget_mb,
+  texture_pack_log, texture_dumps, F10 > Video > Textures; aurora setters in `texture.hpp`, PNG writer
+  `gfx/png_io`; user doc `port/texture-pack.md`. Pack builder: `port/tools/texpack` (TLG kit-v1 +
+  4x-UltraSharp, method 2 for alpha and fonts) and the launcher's "Texture packs" window
+  (`launcher/Ui/TexturePackForm.cs`). The launcher (branch claude/project-thread-wiwzpd, b0f4229)
+  is merged by fast-forward. Game text English only (LIFEKING_LANGUAGE_LOCKED). Version 1.1 in
+  `lifeking_version.h`, the launcher (`Installer.Version`, csproj, title) and `launcher/build/README.txt`.
+  Patches regenerated from the working trees (GIT_INDEX_FILE method, new files included). No
+  GitHub release and no launcher zip yet: Liara still tests the launcher.
 - v0.9 (2026-12-03): frame rate of your choice, [video] game_fps (0 = Auto, 30, 60, 90, 120; 120 at
   most, Liara), F10 "Frame rate" and the Options menu (key game_fps), after a restart; LIFEKING_FPS
   overrides. lifeking_natives.cpp: GameFps() (Auto = highest choice <= the primary display's refresh
