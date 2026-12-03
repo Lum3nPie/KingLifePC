@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the 60 Hz data archive of My Life as a King from Liara's own game files.
+"""Make the patched data archive (frame rate, options, menus...) of My Life as a King from Liara's own game files.
 
 The game reads its Squirrel scripts from content 2 (00000002.app, an uncompressed U8 archive) through
 ES/CNT, not from the DVD files. This tool copies that content and patches the script text in place,
@@ -37,17 +37,6 @@ RULES = [
     # load: this Squirrel does not take that notation.)
     (b"\t\t\tdiff = 100000/3.0;\t", b"diff=1000000*GAME_SPF;", 4, "camera-event model clock, 60 Hz branch"),
     (b"\t\t\tdiff = 100000/2.5;\t", b"diff=1000000*GAME_SPF;", 3, "camera-event model clock, 50 Hz branch"),
-    # The name keyboards (MenuKeyboard, MenuKeyboardParentalControlPassword) blink the input cursor
-    # every EFFECT_TIME frames: 6 frames at 30 Hz, so 12 at 60 Hz.
-    (b"static EFFECT_TIME\t= 6;\t", b"static EFFECT_TIME\t=12;\t", 1, "name keyboard cursor blink"),
-    (b"static EFFECT_TIME\t\t= 6;\t", b"static EFFECT_TIME\t\t=12;\t", 1, "password keyboard cursor blink"),
-    # Adventuring parties (ArchParty) take one step in their dungeon every FRAMES_PER_STEP frames:
-    # 60 frames, two seconds at 30 Hz. At 60 Hz they explored twice as fast and came home early.
-    (b"static FRAMES_PER_STEP\t\t\t= 60;", b"static FRAMES_PER_STEP\t\t\t=120;", 1, "adventure step interval"),
-    # The city checks every 60 frames whether to send more villagers out, and the adventurer
-    # dispatcher every 90: keep those at two and three seconds.
-    (b"if ( (time % 60) == 20 ) {", b"if ( (time %120) == 20 ) {", 1, "villager pop check interval"),
-    (b"(gameTime % 90) == 0", b"(gameTime %180) == 0", 1, "party creation check interval"),
     # Not a 60 Hz rule: F10 "UI scale" > "Over characters" (lifeking_ui_scale.cpp). ActorIcon.setScale
     # passes a negative x scale, which tells the runtime the object is an icon over a character (!,
     # smiley...); the runtime makes it positive again and applies the setting.
@@ -106,6 +95,23 @@ def crlf(name: str) -> bytes:
 # the game (the "#lk:quit" command of hle/lifeking_options.cpp, through a text box of the options
 # window, which is not shown on the title screen).
 SIZED_RULES = [
+    # Frame timers that the game wrote for 30 FPS, made to count in the scripts' own GAME_FPS
+    # (CGetFPS() when the scripts load; the runtime's chosen frame rate, F10 "Frame rate"), so they keep
+    # their time at 30, 60, 90, 120, 144 and 240 FPS alike (at 30 they are the original values):
+    # the name keyboards (MenuKeyboard, MenuKeyboardParentalControlPassword) blink the input cursor
+    # every EFFECT_TIME frames (6 at 30); adventuring parties (ArchParty) take a dungeon step every
+    # FRAMES_PER_STEP frames (60: two seconds; faster, they came home early); the city checks every 60
+    # frames whether to send villagers out, the adventurer dispatcher every 90.
+    (b"static EFFECT_TIME\t= 6;\t", b"static EFFECT_TIME\t= ::GAME_FPS/5;\t", 1,
+     "name keyboard cursor blink", "ProgramArchlordComp"),
+    (b"static EFFECT_TIME\t\t= 6;\t", b"static EFFECT_TIME\t\t= ::GAME_FPS/5;\t", 1,
+     "password keyboard cursor blink", "ProgramArchlordComp"),
+    (b"static FRAMES_PER_STEP\t\t\t= 60;", b"static FRAMES_PER_STEP\t\t\t= 2*::GAME_FPS;", 1,
+     "adventure step interval", "ProgramArchlordComp"),
+    (b"if ( (time % 60) == 20 ) {", b"if ( (time % (2*::GAME_FPS)) == 20 ) {", 1,
+     "villager pop check interval", "ProgramArchlordComp"),
+    (b"(gameTime % 90) == 0", b"(gameTime % (3*::GAME_FPS)) == 0", 1,
+     "party creation check interval", "ProgramArchlordComp"),
     (b"\t\t\t\t\t_window.addTextSelect( TXT_MENU_TITLE_OPTION, STEP_OPTION );\r\n",
      b"\t\t\t\t\t_window.addTextSelect( TXT_MENU_TITLE_OPTION, STEP_OPTION );\r\n"
      b"\t\t\t\t\t_window.addTextSelect( \"Quit\", 90 );\r\n", 2, "Quit in the title menu", "ProgramArchlordComp"),

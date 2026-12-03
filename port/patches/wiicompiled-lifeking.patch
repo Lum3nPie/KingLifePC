@@ -1328,7 +1328,7 @@ index e3ba175..2b5bca9 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..312a352
+index 0000000..8c48bc4
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,6 @@
@@ -1336,7 +1336,7 @@ index 0000000..312a352
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "0.8"
++#define LIFEKING_VERSION "0.9"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 diff --git a/runtime/include/perf_stats.h b/runtime/include/perf_stats.h
 index 4152ec0..cc9a849 100644
@@ -1404,7 +1404,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..9ce726a 100644
+index ea5a12b..96c3994 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -40,6 +40,9 @@ struct RuntimeUserConfig {
@@ -1417,7 +1417,7 @@ index ea5a12b..9ce726a 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -51,6 +54,31 @@ struct RuntimeUserConfig {
+@@ -51,6 +54,35 @@ struct RuntimeUserConfig {
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
      std::optional<bool> showFps;
@@ -1434,6 +1434,10 @@ index ea5a12b..9ce726a 100644
 +    // [camera] mode: "original" (the game's camera) or "modern" (free camera around the king in play,
 +    // My Life as a King, lifeking_camera.cpp).
 +    std::optional<std::string> cameraMode;
++    // [video] game_fps: how many frames per second My Life as a King runs at, its logic included (30 is
++    // the game's own; 60, 90 or 120 keep its speed, lifeking_natives.cpp); 0 is Auto, the
++    // highest of those the screen's refresh rate allows. After a restart.
++    std::optional<int64_t> gameFps;
 +    std::optional<float> mouseSensitivity;  // camera.mouse_sensitivity, 1 = the default
 +    // [ui_scale] <category> = 0.5..1: how big each kind of on-screen element is drawn, per category
 +    // (My Life as a King, lifeking_ui_scale.cpp). A missing category is the game's own size (1).
@@ -1449,7 +1453,7 @@ index ea5a12b..9ce726a 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,6 +114,12 @@ struct RuntimeUserConfig {
+@@ -86,11 +118,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1462,7 +1466,15 @@ index ea5a12b..9ce726a 100644
      // Controller mappings use Wii/GameCube button names as keys and up to two
      // comma-separated SDL-style physical button names ("south", or
      // "dpad_up,left_shoulder") as values; pressing either bound button counts.
-@@ -139,13 +173,37 @@ inline std::string Trim(std::string_view text) {
+     std::array<std::optional<std::string>, 12> controllerButtons;
+     std::optional<bool> rumbleEnabled;
++    // [controller] confirm_button: which face button confirms in My Life as a King, "right" (the
++    // Nintendo way, the default) or "bottom" (the Xbox / PlayStation way). The other one cancels.
++    std::optional<std::string> confirmButton;
+     // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
+     std::optional<bool> motionTrick;
+     std::optional<int32_t> motionTrickSensitivity;
+@@ -139,13 +180,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1501,7 +1513,7 @@ index ea5a12b..9ce726a 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +226,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +233,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1510,7 +1522,7 @@ index ea5a12b..9ce726a 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +245,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +252,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1524,7 +1536,7 @@ index ea5a12b..9ce726a 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -298,6 +363,10 @@ inline void EnsureConfigFile() {
+@@ -298,6 +370,10 @@ inline void EnsureConfigFile() {
                "# replacement would need. Both are read once, at startup.\n"
                "texture_replacements = false\n"
                "texture_dumps = false\n\n"
@@ -1535,7 +1547,15 @@ index ea5a12b..9ce726a 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -439,6 +508,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +476,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+     }
+ 
+     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
++    config.confirmButton = FindConfigValue<std::string>(document, "controller", "confirm_button");
+     config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
+     if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
+         config.motionTrickSensitivity = *value;
+@@ -439,6 +516,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1546,7 +1566,7 @@ index ea5a12b..9ce726a 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,6 +537,61 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,6 +545,62 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1555,6 +1575,7 @@ index ea5a12b..9ce726a 100644
 +    config.shadowSoftness = FindConfigFloat(document, "video", "shadow_softness");
 +    config.shadowDistance = FindConfigValue<std::string>(document, "video", "shadow_distance");
 +    config.cameraMode = FindConfigValue<std::string>(document, "camera", "mode");
++    config.gameFps = FindConfigValue<int64_t>(document, "video", "game_fps");
 +    config.mouseSensitivity = FindConfigFloat(document, "camera", "mouse_sensitivity");
 +    if (document.contains("ui_scale") && document.at("ui_scale").is_table()) {
 +        for (const auto& [key, value] : document.at("ui_scale").as_table()) {
@@ -1608,7 +1629,7 @@ index ea5a12b..9ce726a 100644
      config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
      config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
-@@ -618,6 +746,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +755,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1623,7 +1644,7 @@ index ea5a12b..9ce726a 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +801,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +810,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1638,7 +1659,7 @@ index ea5a12b..9ce726a 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +824,85 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +833,105 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -1693,6 +1714,26 @@ index ea5a12b..9ce726a 100644
 +    return WriteSetting("video", "shadow_distance", FormatString(value));
 +}
 +
++inline constexpr int kGameFpsChoices[] = {30, 60, 90, 120};  // 120 at most (Liara)
++inline constexpr int kGameFpsAuto = 0;
++
++// A fixed rate of kGameFpsChoices, or kGameFpsAuto.
++inline bool IsSupportedGameFps(int64_t value) {
++    if (value == kGameFpsAuto) return true;
++    for (const int choice : kGameFpsChoices) {
++        if (choice == value) return true;
++    }
++    return false;
++}
++
++inline bool SetGameFps(int value) {
++    if (!IsSupportedGameFps(value)) {
++        return false;
++    }
++    Mutable().gameFps = value;
++    return WriteSetting("video", "game_fps", std::to_string(value));
++}
++
 +inline bool SetCameraMode(std::string_view value) {
 +    Mutable().cameraMode = std::string(value);
 +    return WriteSetting("camera", "mode", FormatString(value));
@@ -1724,7 +1765,28 @@ index ea5a12b..9ce726a 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -848,6 +1066,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -719,6 +966,20 @@ inline bool SetRumbleEnabled(bool value) {
+     return WriteSetting("controller", "rumble", value ? "true" : "false");
+ }
+ 
++// "right" (Nintendo, the default) or "bottom" (Xbox / PlayStation).
++inline std::string ConfirmButton(std::string_view fallback = "right") {
++    const auto& value = Get().confirmButton;
++    if (value && (*value == "right" || *value == "bottom")) {
++        return *value;
++    }
++    return std::string(fallback);
++}
++
++inline bool SetConfirmButton(std::string_view value) {
++    Mutable().confirmButton = std::string(value);
++    return WriteSetting("controller", "confirm_button", FormatString(value));
++}
++
+ inline bool MotionTrickEnabled(bool fallback = false) {
+     return Get().motionTrick.value_or(fallback);
+ }
+@@ -848,6 +1109,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1735,7 +1797,7 @@ index ea5a12b..9ce726a 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1201,113 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1244,119 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -1811,6 +1873,12 @@ index ea5a12b..9ce726a 100644
 +    return static_cast<int>(std::clamp<int64_t>(Get().shadowResolution.value_or(fallback), 0, 8192));
 +}
 +
++// The saved choice (a rate, or kGameFpsAuto); Auto when unset.
++inline int GameFps(int fallback = kGameFpsAuto) {
++    const auto& value = Get().gameFps;
++    return value && IsSupportedGameFps(*value) ? static_cast<int>(*value) : fallback;
++}
++
 +inline std::string CameraMode(std::string_view fallback = "original") {
 +    const auto& value = Get().cameraMode;
 +    if (value && (*value == "original" || *value == "modern")) {
@@ -1849,7 +1917,7 @@ index ea5a12b..9ce726a 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -1036,7 +1361,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +1410,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -10610,10 +10678,10 @@ index ac8983e..9f64a86 100644
                  g_consumerWaiting.store(true, std::memory_order_seq_cst);
                  while (g_head.load(std::memory_order_seq_cst) == tail && !g_stop.load(std::memory_order_acquire)) {
 diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
-index c0c6b67..ce905bd 100644
+index c0c6b67..e593626 100644
 --- a/runtime/src/hle/input/pad.cpp
 +++ b/runtime/src/hle/input/pad.cpp
-@@ -1,17 +1,25 @@
+@@ -1,22 +1,34 @@
  #include "hle_stubs.h"
  #include "memory.h"
  #include "hle/controller_status_contract.h"
@@ -10639,13 +10707,22 @@ index c0c6b67..ce905bd 100644
  #include <dolphin/pad.h>
  
  namespace {
-@@ -70,6 +78,259 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
+ 
+ std::atomic<bool> g_rumbleEnabled{true};
++// LifeKing: the bottom face button confirms (A) and the right one cancels (B), the Xbox / PlayStation
++// way, instead of the Nintendo way (right A, bottom B). F10 > Controls, the game's Options > Controls,
++// [controller] confirm_button. Only the controller: the keyboard and mouse keep their keys.
++std::atomic<bool> g_confirmBottom{false};
+ 
+ bool NativeButtonHeld(SDL_Gamepad* gamepad, uint32_t nativeButton) {
+     if (gamepad == nullptr || nativeButton == PAD_NATIVE_BUTTON_INVALID ||
+@@ -70,6 +82,262 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
      }
  }
  
 +// LifeKing (My Life as a King, WFCPGD) reads the GameCube pad. Its face buttons go by position,
 +// the way a Wii Classic Controller has them, whatever the controller's brand (SDL names them by
-+// position): right -> A (confirm), bottom -> B (cancel), left -> Y (Chime), top -> X (top view). And the game
++// position): right -> A (confirm), bottom -> B (cancel) (swapped with g_confirmBottom), left -> Y (Chime), top -> X (top view). And the game
 +// moves the view the other way from the C-stick (pushed left it turns right, pushed up it goes
 +// down), so both of its axes are turned around. The game itself is left as it is.
 +bool IsLifeKing() {
@@ -10692,8 +10769,11 @@ index c0c6b67..ce905bd 100644
 +            }
 +        }
 +        u16 face = 0;
-+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST)) face |= PAD_BUTTON_A;
-+        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) face |= PAD_BUTTON_B;
++        const bool confirmBottom = g_confirmBottom.load(std::memory_order_relaxed);
++        const u16 eastButton = confirmBottom ? PAD_BUTTON_B : PAD_BUTTON_A;
++        const u16 southButton = confirmBottom ? PAD_BUTTON_A : PAD_BUTTON_B;
++        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST)) face |= eastButton;
++        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) face |= southButton;
 +        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_WEST)) face |= PAD_BUTTON_Y;
 +        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_NORTH)) face |= PAD_BUTTON_X;
 +        // Without a face button down on the controller, A/B/X/Y can only come from the keyboard
@@ -10899,7 +10979,19 @@ index c0c6b67..ce905bd 100644
  void WritePadStatus(uint32_t base, const PADStatus& status) {
      const auto guestStatus = PadStatusContract::Encode({
          status.button,
-@@ -115,9 +376,20 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
+@@ -99,6 +367,11 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled)
+     g_rumbleEnabled.store(enabled, std::memory_order_relaxed);
+ }
+ 
++extern "C" void PAD_HLE_SetLifeKingConfirmBottom(bool bottom)
++{
++    g_confirmBottom.store(bottom, std::memory_order_relaxed);
++}
++
+ extern "C" uint32_t PAD__Init_HLE()
+ {
+     return PADInit() ? 1u : 0u;
+@@ -115,9 +388,20 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
      PADStatus statuses[PAD_CHANMAX]{};
      uint32_t rumbleMask = PADRead(statuses);
  
@@ -12484,10 +12576,10 @@ index 0000000..ff481ef
 +void LifeKing_MenuMouseNoteDraw(uint32_t pane, uint32_t drawInfo);
 diff --git a/runtime/src/hle/lifeking_natives.cpp b/runtime/src/hle/lifeking_natives.cpp
 new file mode 100644
-index 0000000..a421f59
+index 0000000..565eed3
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_natives.cpp
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,664 @@
 +// Natives for My Life as a King (WiiWare PAL, WFCPGD): functions of its own SDK build that need a
 +// host-side answer. Registered only while WFCPGD runs (FOREIGN_GAME_NATIVE, see hle_stubs.h).
 +
@@ -12537,6 +12629,8 @@ index 0000000..a421f59
 +// sets the engine to 60 and keeps answering "60 Hz TV" to the scripts.
 +#include "guest_abi/cpu_context.h"
 +#include "guest_function_imports.h"
++#include "runtime_config.h"
++#include <SDL3/SDL_video.h>
 +#include "runtime_log.h"
 +
 +#include <atomic>
@@ -12641,19 +12735,59 @@ index 0000000..a421f59
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800369D8, LifeKing_CullObjects);
 +
++// --- Game frame rate (F10 / Options "Frame rate", [video] game_fps; LIFEKING_FPS overrides) ----------
++// The game runs its logic once per frame and was made for 30 (25 in PAL 50 Hz). At another rate N
++// (60, 90 or 120), the runtime's VI retraces come at N Hz from 90 up (vi.cpp; 60 is the
++// console's own retrace) and the game waits for one retrace instead of two, the engine is told N FPS
++// (its scripts scale their own timers by it), and what still steps once per frame gets 30/N of a
++// step: constant-rate model animations, particle effects and menu animations (below), plus the script
++// timers that port/lk-tools/make_fps60_scripts.py makes count in CGetFPS units. Read once: a new
++// rate applies after a restart.
 +namespace {
-+bool LifeKing60Hz() {
-+    static const bool on = [] {
-+        // v0.2: 60 FPS by default; LIFEKING_FPS=30 keeps the original 30 FPS.
-+        const char* value = std::getenv("LIFEKING_FPS");
-+        const bool enabled = value == nullptr || std::strcmp(value, "30") != 0;
-+        RT_LOGF("lifeking", "%s\n", enabled ? "60 FPS mode (LIFEKING_FPS=30 for the original 30)" : "original 30 FPS (LIFEKING_FPS=30)");
-+        return enabled;
-+    }();
-+    return on;
++// Auto: the highest choice the screen's refresh rate allows (144 Hz gives 120, 75 Hz gives 60), so
++// every picture the screen shows is a new one. 60 when the rate is not known.
++int AutoGameFps() {
++    int refresh = 0;
++    if (const SDL_DisplayID display = SDL_GetPrimaryDisplay(); display != 0) {
++        if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display); mode != nullptr) {
++            refresh = static_cast<int>(mode->refresh_rate + 0.5f);
++        }
++    }
++    int best = 60;
++    if (refresh > 0) {
++        best = 30;
++        for (const int fps : RuntimeConfigFile::kGameFpsChoices) {
++            if (fps <= refresh + 1) best = std::max(best, fps);
++        }
++    }
++    RT_LOGF("lifeking", "frame rate Auto: screen at %d Hz -> %d FPS\n", refresh, best);
++    return best;
 +}
++
++int ReadGameFps() {
++    int choice = RuntimeConfigFile::GameFps();
++    if (const char* value = std::getenv("LIFEKING_FPS"); value != nullptr && *value) {
++        const int fps = std::atoi(value);
++        if (RuntimeConfigFile::IsSupportedGameFps(fps)) choice = fps;
++    }
++    return choice == RuntimeConfigFile::kGameFpsAuto ? AutoGameFps() : choice;
++}
++int GameFps() {
++    static const int fps = [] {
++        const int value = ReadGameFps();
++        RT_LOGF("lifeking", "game frame rate %d FPS%s\n", value, value == 30 ? " (the original)" : "");
++        return value;
++    }();
++    return fps;
++}
++// Any rate but the original 30: the game's per-frame steps are scaled.
++bool LifeKing60Hz() { return GameFps() != 30; }
++// The share of a 30 FPS frame that one frame is at the chosen rate (1 at 30, 0.5 at 60...).
++float StepScale() { return 30.0f / static_cast<float>(GameFps()); }
 +constexpr uint32_t kRetracesSinceFrame = 0x8039DC10u;
 +} // namespace
++
++extern "C" int LifeKing_GameFps() { return GameFps(); }
 +
 +extern "C" void LifeKing_AnimTraceFrame();
 +
@@ -12698,25 +12832,28 @@ index 0000000..a421f59
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80034BFC, LifeKing_SetLODDistances);
 +
 +constexpr uint32_t kSystem = 0x802B1B78u;          // the engine's system object
-+constexpr uint32_t kSixtyBits = 0x42700000u;       // 60.0f
++uint32_t GameFpsBits() {
++    const float fps = static_cast<float>(GameFps());
++    uint32_t bits;
++    std::memcpy(&bits, &fps, sizeof(bits));
++    return bits;
++}
 +constexpr uint32_t kSystemSetFrameRate = 0x80033664u;
 +
 +// Frame wait: with one retrace already gone, the game's own code waits for none more; with none, one.
-+// It also keeps the engine at 60 FPS: the system object's constructor writes 30 after the video set-up
-+// already chose the rate, so without this CGetFPS() stayed 30 and none of the scripts' own frame-rate
-+// conversions (modFrame, the day clock, the cutscene model clock) applied.
++// It also keeps the engine at the chosen rate, should anything write another one.
 +extern "C" void LifeKing_FrameWait(CpuContext* ctx) {
 +    LifeKing_AnimTraceFrame();
 +    ApplyMaxDetail();
 +    LifeKing_UiScaleFrame(ctx);
 +    if (LifeKing60Hz()) {
-+        if (Memory::Read32(kSystem + 0x10u) != kSixtyBits) {
-+            RT_LOGF("lifeking", "engine frame rate was reset; setting 60 again\n");
++        if (Memory::Read32(kSystem + 0x10u) != GameFpsBits()) {
++            RT_LOGF("lifeking", "engine frame rate was reset; setting %d again\n", GameFps());
 +            const uint32_t r3 = ctx->gpr[3];
 +            const uint32_t lr = ctx->lr;
 +            const PPC_FPR f1 = ctx->fpr[1];
 +            ctx->gpr[3] = kSystem;
-+            ctx->fpr[1].d = 60.0;
++            ctx->fpr[1].d = static_cast<double>(GameFps());
 +            GuestFunctions::BaseTranslation(kSystemSetFrameRate)(ctx);
 +            ctx->gpr[3] = r3;
 +            ctx->lr = lr;
@@ -12730,17 +12867,17 @@ index 0000000..a421f59
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80091FC8, LifeKing_FrameWait);
 +
-+// System::SetFrameRate(f1 = fps): 60 instead of the TV's 30 (or 25).
++// System::SetFrameRate(f1 = fps): the chosen rate instead of the TV's 30 (or 25).
 +extern "C" void LifeKing_SetFrameRate(CpuContext* ctx) {
 +    if (LifeKing60Hz()) {
-+        RT_LOGF("lifeking", "engine frame rate %.0f -> 60\n", ctx->fpr[1].d);
-+        ctx->fpr[1].d = 60.0;
++        RT_LOGF("lifeking", "engine frame rate %.0f -> %d\n", ctx->fpr[1].d, GameFps());
++        ctx->fpr[1].d = static_cast<double>(GameFps());
 +    }
 +    GuestFunctions::BaseTranslation(0x80033664u)(ctx);
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80033664, LifeKing_SetFrameRate);
 +
-+// System::IsRefreshRate60 (fps == 30): still "yes" at 60, so 60 Hz-only paths are kept.
++// System::IsRefreshRate60 (fps == 30): still "yes" at any rate, so the 60 Hz TV paths are kept.
 +extern "C" void LifeKing_IsRefreshRate60(CpuContext* ctx) {
 +    if (LifeKing60Hz()) {
 +        ctx->gpr[3] = 1;
@@ -12898,7 +13035,7 @@ index 0000000..a421f59
 +    if (LifeKing60Hz()) {
 +        const bool full = SpeedDriven(ctx->gpr[3]);
 +        ++(full ? g_fullSteps : g_halvedSteps);
-+        SetBaseUpdateRate(full ? 1.0f : 0.5f);
++        SetBaseUpdateRate(full ? 1.0f : StepScale());
 +    }
 +    if (LifeKingAnimTrace()) {
 +        const uint32_t obj = ctx->gpr[3];
@@ -13063,23 +13200,31 @@ index 0000000..a421f59
 +FOREIGN_GAME_WRAPPER(WFCPGD, 801B5138, LifeKing_AnimSetFrame4);
 +FOREIGN_GAME_WRAPPER(WFCPGD, 801B5F5C, LifeKing_AnimSetFrame5);
 +
-+// --- Particle effects at 60 Hz ------------------------------------------------------------------------
++// --- Particle effects above 30 FPS --------------------------------------------------------------------
 +// The effect manager (system object +0x6AA8) steps every nw4r::ef effect by one 30 Hz frame per call
 +// (0x800BBBA0, called once per game frame by System::Update 0x80032D18; scripts pre-warm with their own
-+// calcFrame). At 60 Hz it runs on every other frame only, so smoke, dust and sparkles keep their speed;
++// calcFrame). Above 30 FPS it runs on 30 of each second's frames only (every other frame at 60, two
++// of five at 75... spread evenly by an accumulator), so smoke, dust and sparkles keep their speed;
 +// they are still drawn every frame.
++namespace {
++float g_effectSteps = 0.0f;
++}
 +extern "C" void LifeKing_EffectCalc(CpuContext* ctx) {
-+    if (LifeKing60Hz() && (g_gameFrame & 1u) != 0) {
-+        return;
++    if (LifeKing60Hz()) {
++        g_effectSteps += StepScale();
++        if (g_effectSteps < 1.0f) {
++            return;
++        }
++        g_effectSteps -= 1.0f;
 +    }
 +    GuestFunctions::BaseTranslation(0x800BBBA0u)(ctx);
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800BBBA0, LifeKing_EffectCalc);
 +
-+// --- Menu layout animations at 60 Hz ------------------------------------------------------------------
++// --- Menu layout animations above 30 FPS --------------------------------------------------------------
 +// A menu animation (script MenuAnime, native object with the speed at +0xC and its nw4r::lyt
 +// animation at +0x8) moves its frame (+0x10 of the lyt animation) by the speed each update
-+// (0x800CB040, called once per game frame). At 60 Hz the update runs with half the speed.
++// (0x800CB040, called once per game frame). Above 30 FPS the update runs with 30/N of the speed.
 +extern "C" void LifeKing_MenuAnimeUpdate(CpuContext* ctx) {
 +    if (!LifeKing60Hz()) {
 +        GuestFunctions::BaseTranslation(0x800CB040u)(ctx);
@@ -13089,7 +13234,7 @@ index 0000000..a421f59
 +    const uint32_t speedBits = Memory::Read32(anime + 0xCu);
 +    float speed;
 +    std::memcpy(&speed, &speedBits, sizeof(speed));
-+    const float half = speed * 0.5f;
++    const float half = speed * StepScale();
 +    uint32_t halfBits;
 +    std::memcpy(&halfBits, &half, sizeof(halfBits));
 +    Memory::Write32(anime + 0xCu, halfBits);
@@ -14594,7 +14739,7 @@ index ef9caac..b5dd2dc 100644
  } // anonymous namespace
  
 diff --git a/runtime/src/hle/storage/nand_isfs.cpp b/runtime/src/hle/storage/nand_isfs.cpp
-index 6111b20..95563e6 100644
+index 6111b20..0d540db 100644
 --- a/runtime/src/hle/storage/nand_isfs.cpp
 +++ b/runtime/src/hle/storage/nand_isfs.cpp
 @@ -6,6 +6,14 @@
@@ -14612,7 +14757,7 @@ index 6111b20..95563e6 100644
  
  extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
  
-@@ -64,6 +72,122 @@ static constexpr uint32_t ES_IOCTL_GETDEVICEID = 0x07;
+@@ -64,6 +72,158 @@ static constexpr uint32_t ES_IOCTL_GETDEVICEID = 0x07;
  static constexpr uint32_t ES_IOCTL_GETDEVICECERT = 0x1E;
  static constexpr uint32_t ES_IOCTL_GETTITLEID = 0x20;
  static constexpr uint32_t ES_IOCTL_SIGN = 0x30;
@@ -14642,28 +14787,46 @@ index 6111b20..95563e6 100644
 +    return RuntimeConfigFile::ResolvedDvdRoot().parent_path() / "dlc";
 +}
 +
++// LifeKing: LIFEKING_OVERLAY_ROOT, when set, holds the archives that replace the contents (the patched
++// data archive made by port/lk-tools/make_fps60_scripts.py). Without the variable it is
++// port/lifeking-mod60 (next to lifeking-data, made by build.ps1). The patched archive works at every
++// frame rate, the original 30 included (its frame timers count in CGetFPS() units), so it is used at
++// all of them; LIFEKING_ORIGINAL_DATA=1 reads the game's own contents instead.
++std::filesystem::path LifeKingOverlayRoot() {
++    if (const char* overlay = std::getenv("LIFEKING_OVERLAY_ROOT"); overlay != nullptr && *overlay) {
++        return RuntimeConfigFile::PathFromUtf8(overlay);
++    }
++    if (const char* original = std::getenv("LIFEKING_ORIGINAL_DATA"); original != nullptr && std::string_view(original) == "1") {
++        return {};
++    }
++    return RuntimeConfigFile::ResolvedDvdRoot().parent_path().parent_path() / "lifeking-mod60";
++}
++
 +int32_t OpenTitleContent(uint32_t index, bool dlc = false) {
 +    const std::filesystem::path root = RuntimeConfigFile::ResolvedDvdRoot();
 +    const char* folder = dlc ? "dlc" : "content";
 +    char name[32];
 +    std::snprintf(name, sizeof(name), "%08x.app", index);
 +    std::filesystem::path path = root.parent_path() / folder / name;
-+    // LifeKing: LIFEKING_OVERLAY_ROOT/content/<index>.app, when present, replaces the content (the
-+    // 60 FPS launcher's patched data archive, made by port/lk-tools/make_fps60_scripts.py).
-+    // Without the variable, the 60 FPS default uses port/lifeking-mod60 (next to lifeking-data, made by
-+    // build.ps1); LIFEKING_FPS=30 keeps the original content.
-+    std::filesystem::path overlayRoot;
-+    if (const char* overlay = std::getenv("LIFEKING_OVERLAY_ROOT"); overlay != nullptr && *overlay) {
-+        overlayRoot = RuntimeConfigFile::PathFromUtf8(overlay);
-+    } else if (const char* fps = std::getenv("LIFEKING_FPS"); fps == nullptr || std::string_view(fps) != "30") {
-+        overlayRoot = root.parent_path().parent_path() / "lifeking-mod60";
-+    }
++    const std::filesystem::path overlayRoot = LifeKingOverlayRoot();
 +    if (!overlayRoot.empty()) {
 +        std::error_code ec;
 +        const std::filesystem::path patched = overlayRoot / folder / name;
 +        if (std::filesystem::is_regular_file(patched, ec)) {
 +            path = patched;
 +            RT_LOGF("lifeking", "%s %u from %s\n", folder, index, path.string().c_str());
++        }
++        // LifeKing: the text language. When [console] language names a language that has a pack,
++        // <overlay>/lang/<language>/<content|dlc>/<index>.app (made by port/lk-tools/make_lang_packs.py
++        // from the 60 FPS archives, with the translated text tables) replaces the archive. The game
++        // opens its archives when it starts, so a new language applies after a restart.
++        const std::string language = RuntimeConfigFile::Language();
++        if (language != "english") {
++            const std::filesystem::path translated = overlayRoot / "lang" / language / folder / name;
++            if (std::filesystem::is_regular_file(translated, ec)) {
++                path = translated;
++                RT_LOGF("lifeking", "%s %u in %s from %s\n", folder, index, language.c_str(), path.string().c_str());
++            }
 +        }
 +    }
 +    std::FILE* f = nullptr;
@@ -14732,10 +14895,28 @@ index 6111b20..95563e6 100644
 +    return cfd < 16 ? g_contentFiles[cfd].file : nullptr;
 +}
 +} // namespace
++
++// LifeKing: the text languages that have a pack (make_lang_packs.py), for the language choice of F10
++// and of the game's Options menu. English is always there and is not in the list.
++std::vector<std::string> LifeKing_InstalledTextLanguages() {
++    std::vector<std::string> languages;
++    const std::filesystem::path overlayRoot = LifeKingOverlayRoot();
++    if (overlayRoot.empty()) {
++        return languages;
++    }
++    std::error_code ec;
++    for (const auto& [name, code] : RuntimeConfigFile::kConsoleLanguages) {
++        if (name != "english" &&
++            std::filesystem::is_regular_file(overlayRoot / "lang" / std::string(name) / "content" / "00000002.app", ec)) {
++            languages.emplace_back(name);
++        }
++    }
++    return languages;
++}
  static constexpr uint32_t DOLPHIN_IOCTL_GET_ELAPSED_TIME = 0x01;
  static constexpr uint32_t DOLPHIN_IOCTL_GET_VERSION = 0x02;
  static constexpr uint32_t DOLPHIN_IOCTL_GET_SPEED_LIMIT = 0x03;
-@@ -110,7 +234,7 @@ static IosVector ReadIosVector(uint32_t vectorPtr, uint32_t index) {
+@@ -110,7 +270,7 @@ static IosVector ReadIosVector(uint32_t vectorPtr, uint32_t index) {
  
  static uint64_t CurrentMkwTitleId() {
      uint32_t low = CurrentMkwTitleIdLo();
@@ -14744,7 +14925,7 @@ index 6111b20..95563e6 100644
  }
  
  static bool WriteGuestBytes(uint32_t address, uint32_t size, const uint8_t* data, size_t dataSize) {
-@@ -871,7 +995,7 @@ int32_t ISFS_OpenLib_Initialize(CpuContext* ctx) {
+@@ -871,7 +1031,7 @@ int32_t ISFS_OpenLib_Initialize(CpuContext* ctx) {
      
      // Create the title data directory if it doesn't exist
      char titleId[32];
@@ -14753,7 +14934,7 @@ index 6111b20..95563e6 100644
      char gameId[32];
      std::snprintf(gameId, sizeof(gameId), "%08x", CurrentMkwTitleIdLo());
      CreateDirectoryPath(GetNandBasePath() / "title" / titleId / gameId / "data");
-@@ -1017,6 +1141,46 @@ static int32_t HandleIsfsReadDir(uint32_t numIn, uint32_t numOut, uint32_t vecto
+@@ -1017,6 +1177,46 @@ static int32_t HandleIsfsReadDir(uint32_t numIn, uint32_t numOut, uint32_t vecto
      return ISFS_OK;
  }
  
@@ -14800,7 +14981,7 @@ index 6111b20..95563e6 100644
  extern "C" int32_t NAND_IOS_Ioctlv_HLE(
      uint32_t fd,
      uint32_t cmd,
-@@ -1047,6 +1211,9 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
+@@ -1047,6 +1247,9 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
          if (cmd == ISFS_IOCTL_READDIR) {
              return HandleIsfsReadDir(numIn, numOut, vectorPtr);
          }
@@ -14810,7 +14991,7 @@ index 6111b20..95563e6 100644
          return ISFS_OK;
      }
  
-@@ -1116,6 +1283,110 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
+@@ -1116,6 +1319,110 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
                  return ISFS_OK;
              }
  
@@ -14968,7 +15149,7 @@ index 00659d0..8455ec8 100644
  }
  
 diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
-index cd236a9..353e197 100644
+index cd236a9..547c360 100644
 --- a/runtime/src/hle/vi.cpp
 +++ b/runtime/src/hle/vi.cpp
 @@ -9,6 +9,11 @@
@@ -14999,7 +15180,15 @@ index cd236a9..353e197 100644
  
  // Forward declaration for OSWakeupThread - used to wake threads on VI retrace queue
  extern "C" void OSWakeupThread_HLE_801aaaa4(CpuContext* ctx);
-@@ -149,7 +156,7 @@ const uint32_t kViNextFrameBufferHwAddr = MKW_GADDR(80350890);
+@@ -37,6 +44,7 @@ extern "C" void OSWakeupThread_HLE_801aaaa4(CpuContext* ctx);
+ // Forward declaration for OSSleepThread - used by VIWaitForRetrace HLE
+ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* cpu);
+ extern "C" int g_gxFrameCount;
++extern "C" int LifeKing_GameFps();  // lifeking_natives.cpp
+ extern "C" int32_t OS__DisableInterrupts_801a65ac();
+ extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
+ 
+@@ -149,9 +157,17 @@ const uint32_t kViNextFrameBufferHwAddr = MKW_GADDR(80350890);
  const uint32_t kViRetraceQueueAddr      = MKW_GADDR(80386bc0); // Thread queue for VIWaitForRetrace
  
  // EGG::BaseSystem::sSystem pointer - must be non-null before post-retrace callback is valid
@@ -15007,8 +15196,18 @@ index cd236a9..353e197 100644
 +const auto kEggSSystemAddr = MKW_GADDR_LAZY(80386F60);
  
  std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
++    // LifeKing: above 60 FPS (F10 "Frame rate", lifeking_natives.cpp) the retraces come at the chosen
++    // rate, and the game waits for one of them per frame.
++    if (GuestRegion::IsForeignGame()) {
++        const int fps = LifeKing_GameFps();
++        if (fps > 60) {
++            return std::chrono::microseconds(1000000 / fps);
++        }
++    }
      // NTSC-ish defaults to 60 Hz; PAL uses 50 Hz.
-@@ -162,7 +169,7 @@ constexpr std::chrono::microseconds kFinalSpinWindow{500};
+     return tvFormat == 1 ? 20000us : 16666us;
+ }
+@@ -162,7 +178,7 @@ constexpr std::chrono::microseconds kFinalSpinWindow{500};
  
  void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false,
                           std::chrono::microseconds spinWindow = 750us) {
@@ -15017,7 +15216,7 @@ index cd236a9..353e197 100644
      const auto now = Clock::now();
      if (now >= deadline) {
          return;
-@@ -213,6 +220,126 @@ void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false
+@@ -213,6 +229,126 @@ void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false
      }
  }
  
@@ -15144,7 +15343,7 @@ index cd236a9..353e197 100644
  void ViSetR3(CpuContext* ctx, uint32_t value)
  {
      if (ctx) {
-@@ -343,7 +470,8 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
+@@ -343,7 +479,8 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
          if (postCb) {
              // Guard: only invoke callback if sSystem is initialized
              // The callback dereferences sSystem which must be non-null
@@ -15154,7 +15353,7 @@ index cd236a9..353e197 100644
              if (sSystemPtr != 0) {
                  InvokeIndirectCpu(postCb, ctx);
              }
-@@ -391,7 +519,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
+@@ -391,7 +528,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
              if (!g_vi.initialized) {
                  return advancedAny;
              }
@@ -15163,7 +15362,7 @@ index cd236a9..353e197 100644
              if (now < target) {
                  return advancedAny;
              }
-@@ -415,15 +543,45 @@ void VI_HLE_ForceRetrace(CpuContext* ctx) {
+@@ -415,15 +552,45 @@ void VI_HLE_ForceRetrace(CpuContext* ctx) {
      {
          std::lock_guard<std::mutex> lock(g_viMutex);
          EnsureInitializedLocked();
@@ -15210,7 +15409,7 @@ index cd236a9..353e197 100644
  // Advance every retrace whose interval has already elapsed. Safe to call from
  // busy loops (GX drawing, the scheduler's idle spin) to keep VBlank ticking.
  void VI_HLE_PollRetrace(CpuContext* ctx) {
-@@ -460,7 +618,7 @@ void VI_HLE_WaitForNextRetracePoll() {
+@@ -460,7 +627,7 @@ void VI_HLE_WaitForNextRetracePoll() {
      {
          std::lock_guard<std::mutex> lock(g_viMutex);
          EnsureInitializedLocked();
@@ -15219,7 +15418,7 @@ index cd236a9..353e197 100644
      }
  
      const auto now = Clock::now();
-@@ -482,6 +640,95 @@ namespace {
+@@ -482,6 +649,95 @@ namespace {
  // already elapse while this frame was being produced?". Producer-thread only.
  uint32_t s_lastPacedRetraceCount = ~0u;
  
@@ -15315,7 +15514,7 @@ index cd236a9..353e197 100644
  // Last presentation anchor handed to Aurora, in nanoseconds on the VI retrace
  // grid. Guarantees consecutive sealed frames never share an anchor (see the
  // comment at the stamping site). Producer-thread only, like the memo above.
-@@ -533,14 +780,14 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+@@ -533,14 +789,14 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
          {
              std::lock_guard<std::mutex> lock(g_viMutex);
              EnsureInitializedLocked();
@@ -15332,7 +15531,7 @@ index cd236a9..353e197 100644
                      .count());
          }
          // Hold the frame to its boundary only when no retrace elapsed during
-@@ -556,7 +803,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+@@ -556,7 +812,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
          // cadence, and zero only happens when production outruns VI. "Kept up" means <=1 retrace
          // elapsed; 2+ means a boundary was missed, so Aurora seals that frame without its interpolated
          // slots (a windowed backstop lowers the slot target only under sustained overload).
@@ -15343,7 +15542,7 @@ index cd236a9..353e197 100644
          // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
          // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
          // since slots anchored to the current period would already be expired by seal time. Encoding
-@@ -569,7 +818,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+@@ -569,7 +827,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
              anchorNanos = s_lastPresentAnchorNanos + intervalNanos;
          }
          s_lastPresentAnchorNanos = anchorNanos;
@@ -15353,7 +15552,7 @@ index cd236a9..353e197 100644
      } else {
          // Retrace-context presents (VI black, boot) have no display period of
          // their own to subdivide; present as soon as the frame is ready. The
-@@ -607,7 +857,39 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+@@ -607,7 +866,39 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
  // VI_HLE_SetXfbReady - Called by GXCopyDisp to signal EFB->XFB copy completed.
  // This marks that we now have valid framebuffer data to present.
  // -----------------------------------------------------------------------------
@@ -15393,7 +15592,7 @@ index cd236a9..353e197 100644
      std::lock_guard<std::mutex> lock(g_viMutex);
      g_vi.hasValidXfb = true;
      g_vi.readyXfb = xfbAddr;
-@@ -817,6 +1099,7 @@ PPC_NATIVE_OVERRIDE_VOID(801BAAB8, VISetNextFrameBuffer_HLE_801baab8, (CpuContex
+@@ -817,6 +1108,7 @@ PPC_NATIVE_OVERRIDE_VOID(801BAAB8, VISetNextFrameBuffer_HLE_801baab8, (CpuContex
  
  extern "C" void VIGetNextFrameBuffer_HLE_801bab24(CpuContext* ctx)
  {
@@ -15401,7 +15600,7 @@ index cd236a9..353e197 100644
      uint32_t fb = 0;
      {
          std::lock_guard<std::mutex> lock(g_viMutex);
-@@ -825,7 +1108,6 @@ extern "C" void VIGetNextFrameBuffer_HLE_801bab24(CpuContext* ctx)
+@@ -825,7 +1117,6 @@ extern "C" void VIGetNextFrameBuffer_HLE_801bab24(CpuContext* ctx)
          fb = g_vi.pendingNextFrameBuffer;
      }
      ViSetR3(ctx, fb);
@@ -15409,7 +15608,7 @@ index cd236a9..353e197 100644
  }
  PPC_NATIVE_OVERRIDE_VOID(801BAB24, VIGetNextFrameBuffer_HLE_801bab24, (CpuContext* ctx), (ctx));
  
-@@ -844,6 +1126,11 @@ PPC_NATIVE_OVERRIDE_VOID(801BAB2C, VISetBlack_HLE_801bab2c, (CpuContext* ctx), (
+@@ -844,6 +1135,11 @@ PPC_NATIVE_OVERRIDE_VOID(801BAB2C, VISetBlack_HLE_801bab2c, (CpuContext* ctx), (
  
  extern "C" void VIGetRetraceCount_HLE_801baba4(CpuContext* ctx)
  {
@@ -15421,7 +15620,7 @@ index cd236a9..353e197 100644
      uint32_t count = 0;
      {
          std::lock_guard<std::mutex> lock(g_viMutex);
-@@ -851,12 +1138,12 @@ extern "C" void VIGetRetraceCount_HLE_801baba4(CpuContext* ctx)
+@@ -851,12 +1147,12 @@ extern "C" void VIGetRetraceCount_HLE_801baba4(CpuContext* ctx)
          count = g_vi.retraceCount;
      }
      ViSetR3(ctx, count);
@@ -15435,7 +15634,7 @@ index cd236a9..353e197 100644
      bool fieldOdd = false;
      {
          std::lock_guard<std::mutex> lock(g_viMutex);
-@@ -864,7 +1151,6 @@ extern "C" void VIGetNextField_HLE_801babac(CpuContext* ctx)
+@@ -864,7 +1160,6 @@ extern "C" void VIGetNextField_HLE_801babac(CpuContext* ctx)
          fieldOdd = g_vi.fieldOdd;
      }
      ViSetR3(ctx, fieldOdd ? 1 : 0);
@@ -16277,7 +16476,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..33c40cd 100644
+index 6c2083a..110a8f2 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,11 @@
@@ -16319,10 +16518,39 @@ index 6c2083a..33c40cd 100644
  #include <limits>
  #include <iostream>
  #include <string>
-@@ -78,8 +91,14 @@ bool g_topBarVisible = false;
+@@ -44,11 +57,13 @@
+ #include <dolphin/pad.h>
+ 
+ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
++extern "C" void PAD_HLE_SetLifeKingConfirmBottom(bool bottom);
+ #include <dolphin/vi.h>
+ #include <aurora/aurora.h>
+ #include <aurora/gfx.h>
+ 
+ extern "C" int g_gxFrameCount;
++extern "C" int LifeKing_GameFps();  // hle/lifeking_natives.cpp
+ 
+ // Defined in runtime/src/hle/audio/ax_mix.cpp. That header is private to the HLE
+ // directory and is not on this target's include path.
+@@ -56,8 +71,12 @@ namespace AxDspHle {
+ void SetMixWorkerEnabled(bool enabled);
+ }
+ 
++// LifeKing: the text languages that have a pack (hle/storage/nand_isfs.cpp, make_lang_packs.py).
++std::vector<std::string> LifeKing_InstalledTextLanguages();
++
+ namespace settings_overlay {
+ namespace {
++bool IsLifeKingGame();
+ 
+ const char* GraphicsApiDisplayName() {
+     switch (aurora_get_backend()) {
+@@ -78,8 +97,16 @@ bool g_topBarVisible = false;
  bool g_exitPromptOpen = false;
  bool g_restartPromptOpen = false;
  bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
++// My Life as a King's confirm button on the controller: 0 right (Nintendo), 1 bottom (Xbox / PlayStation).
++int g_confirmButton = RuntimeConfigFile::ConfirmButton("right") == "bottom" ? 1 : 0;
 +// My Life as a King's camera: 0 Original, 1 Modern (lifeking_camera.cpp).
 +int g_cameraMode = RuntimeConfigFile::CameraMode("original") == "modern" ? 1 : 0;
 +// Its mouse speed, in percent (RuntimeConfigFile::MouseSensitivity).
@@ -16334,7 +16562,7 @@ index 6c2083a..33c40cd 100644
  int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
  int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
  int g_soundEffectsVolumePercent =
-@@ -92,10 +111,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+@@ -92,10 +119,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
  bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
  int g_frameInterpolationMode = [] {
      switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
@@ -16349,7 +16577,7 @@ index 6c2083a..33c40cd 100644
      default:
          return 0;
      }
-@@ -114,8 +135,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +143,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -16371,7 +16599,7 @@ index 6c2083a..33c40cd 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +210,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +218,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -16389,7 +16617,7 @@ index 6c2083a..33c40cd 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -435,7 +470,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +478,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -16410,7 +16638,7 @@ index 6c2083a..33c40cd 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +514,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +522,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -16419,7 +16647,7 @@ index 6c2083a..33c40cd 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +527,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +535,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -16438,7 +16666,7 @@ index 6c2083a..33c40cd 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +585,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +593,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -16450,7 +16678,7 @@ index 6c2083a..33c40cd 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +600,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +608,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -16462,7 +16690,7 @@ index 6c2083a..33c40cd 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +612,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +620,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -16474,7 +16702,7 @@ index 6c2083a..33c40cd 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -586,17 +646,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
+@@ -586,17 +654,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
  }
  
  void ApplyKeyboardPreset(uint32_t port) {
@@ -16507,7 +16735,7 @@ index 6c2083a..33c40cd 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +694,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +702,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -16526,7 +16754,7 @@ index 6c2083a..33c40cd 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -727,6 +801,61 @@ void DrawExpressionSettings() {
+@@ -727,6 +809,70 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -16567,6 +16795,15 @@ index 6c2083a..33c40cd 100644
 +        return;
 +    }
 +    ImGui::Separator();
++    static constexpr const char* kConfirmButtonLabels[] = {"Nintendo (right confirms)", "Xbox / PlayStation (bottom confirms)"};
++    ImGui::SetNextItemWidth(220.0f);
++    if (ImGui::Combo("Confirm button", &g_confirmButton, kConfirmButtonLabels, 2)) {
++        PAD_HLE_SetLifeKingConfirmBottom(g_confirmButton == 1);
++        RuntimeConfigFile::SetConfirmButton(g_confirmButton == 1 ? "bottom" : "right");
++    }
++    ImGui::TextDisabled(g_confirmButton == 1
++        ? "Controller: bottom button (A / Cross) confirms, right button (B / Circle) cancels. The keyboard and mouse do not change."
++        : "Controller: right button (B / Circle) confirms, bottom button (A / Cross) cancels, as on the Wii. The keyboard and mouse do not change.");
 +    static constexpr const char* kCameraModeLabels[] = {"Original", "Modern"};
 +    ImGui::SetNextItemWidth(220.0f);
 +    if (ImGui::Combo("Camera", &g_cameraMode, kCameraModeLabels, 2)) {
@@ -16588,7 +16825,7 @@ index 6c2083a..33c40cd 100644
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -1064,7 +1193,9 @@ void DrawControllerSettings() {
+@@ -1064,7 +1210,9 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -16598,7 +16835,7 @@ index 6c2083a..33c40cd 100644
  }
  
  void DrawAudioSettings() {
-@@ -1074,22 +1205,25 @@ void DrawAudioSettings() {
+@@ -1074,22 +1222,25 @@ void DrawAudioSettings() {
          AudioBackend::Instance().SetMasterVolume(volume);
          RuntimeConfigFile::SetAudioVolume(volume);
      }
@@ -16628,7 +16865,7 @@ index 6c2083a..33c40cd 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1114,6 +1248,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +1265,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -16638,7 +16875,7 @@ index 6c2083a..33c40cd 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1281,180 @@ void DrawAudioSettings() {
+@@ -1144,24 +1298,205 @@ void DrawAudioSettings() {
      }
  }
  
@@ -16680,10 +16917,7 @@ index 6c2083a..33c40cd 100644
 +            if (saved == kChoices[i].configName) {
 +                return static_cast<int>(i);
 +            }
-         }
--        if (ImGui::Selectable("4:3", !g_widescreen)) {
--            g_widescreen = false;
--            RuntimeConfigFile::SetWidescreen(false);
++        }
 +        return 0;
 +    }();
 +    static const int atLaunch = selected;
@@ -16699,12 +16933,9 @@ index 6c2083a..33c40cd 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-         }
-         ImGui::EndCombo();
-     }
--    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
--        SetMkwForceAspect(g_forceAspect);
--        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++        }
++        ImGui::EndCombo();
++    }
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    }
@@ -16712,19 +16943,39 @@ index 6c2083a..33c40cd 100644
 +
 +// The game's language, as the console reports it (SCGetLanguage, in hle/sc.cpp). The game reads it
 +// while it starts, so the choice is saved to Config.toml and applies after a restart. Each name is
-+// written in its own language, so a player can find theirs.
++// written in its own language, so a player can find theirs. My Life as a King has English text only:
++// it offers English and the languages that have a text pack (make_lang_packs.py), the same choice as
++// Options > Interface > Language in the game.
 +void DrawLanguageChoice() {
 +    struct Choice {
 +        const char* label;
 +        const char* configName;
 +    };
-+    static constexpr std::array<Choice, 5> kChoices{{
++    static constexpr std::array<Choice, 5> kAllChoices{{
 +        {"English", "english"},
 +        {"Espanol", "spanish"},
 +        {"Francais", "french"},
 +        {"Deutsch", "german"},
 +        {"Italiano", "italian"},
 +    }};
++    static const std::vector<Choice> kChoices = [] {
++        std::vector<Choice> choices;
++        if (!IsLifeKingGame()) {
++            choices.assign(kAllChoices.begin(), kAllChoices.end());
++            return choices;
++        }
++        const std::vector<std::string> installed = LifeKing_InstalledTextLanguages();
++        for (const Choice& choice : kAllChoices) {
++            if (std::string_view(choice.configName) == "english" ||
++                std::find(installed.begin(), installed.end(), choice.configName) != installed.end()) {
++                choices.push_back(choice);
++            }
+         }
+-        if (ImGui::Selectable("4:3", !g_widescreen)) {
+-            g_widescreen = false;
+-            RuntimeConfigFile::SetWidescreen(false);
++        return choices;
++    }();
 +    static int selected = [] {
 +        const std::string saved = RuntimeConfigFile::Language();
 +        for (size_t i = 0; i < kChoices.size(); ++i) {
@@ -16735,6 +16986,12 @@ index 6c2083a..33c40cd 100644
 +        return 0;
 +    }();
 +    static const int atLaunch = selected;
++    // The game's Options menu can change it too.
++    for (size_t i = 0; i < kChoices.size(); ++i) {
++        if (RuntimeConfigFile::Language() == kChoices[i].configName) {
++            selected = static_cast<int>(i);
++        }
++    }
 +
 +    if (ImGui::BeginCombo("Language (next launch)", kChoices[static_cast<size_t>(selected)].label)) {
 +        for (size_t i = 0; i < kChoices.size(); ++i) {
@@ -16747,11 +17004,16 @@ index 6c2083a..33c40cd 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-+        }
-+        ImGui::EndCombo();
-+    }
+         }
+         ImGui::EndCombo();
+     }
+-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+-        SetMkwForceAspect(g_forceAspect);
+-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
++    } else if (IsLifeKingGame() && kChoices.size() == 1) {
++        ImGui::TextDisabled("No other language is installed (port/lifeking-lang, make_lang_packs.py).");
 +    }
 +}
 +
@@ -16832,7 +17094,7 @@ index 6c2083a..33c40cd 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1465,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +1507,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -16842,7 +17104,7 @@ index 6c2083a..33c40cd 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1479,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +1521,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -16855,12 +17117,47 @@ index 6c2083a..33c40cd 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1503,13 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +1545,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
 -    constexpr std::array<const char*, 3> kFrameInterpolationModes{
 -        "Off", "120 FPS", "180 FPS",
++    // LifeKing: the game's own frame rate (lifeking_natives.cpp), saved as [video] game_fps. The game
++    // reads it when it starts, so a new rate applies after a restart.
++    {
++        static int chosenFps = RuntimeConfigFile::GameFps();
++        const auto fpsLabel = [](int fps) {
++            char label[40];
++            if (fps == RuntimeConfigFile::kGameFpsAuto) {
++                std::snprintf(label, sizeof(label), "Auto (screen)");
++            } else {
++                std::snprintf(label, sizeof(label), fps == 30 ? "%d FPS (original)" : "%d FPS", fps);
++            }
++            return std::string(label);
++        };
++        if (ImGui::BeginCombo("Frame rate (restart required)", fpsLabel(chosenFps).c_str())) {
++            std::array<int, std::size(RuntimeConfigFile::kGameFpsChoices) + 1> choices{RuntimeConfigFile::kGameFpsAuto};
++            std::copy(std::begin(RuntimeConfigFile::kGameFpsChoices), std::end(RuntimeConfigFile::kGameFpsChoices),
++                      choices.begin() + 1);
++            for (const int fps : choices) {
++                const std::string label = fpsLabel(fps);
++                const bool selected = chosenFps == fps;
++                if (ImGui::Selectable(label.c_str(), selected) && fps != chosenFps) {
++                    chosenFps = fps;
++                    RuntimeConfigFile::SetGameFps(fps);
++                }
++                if (selected) {
++                    ImGui::SetItemDefaultFocus();
++                }
++            }
++            ImGui::EndCombo();
++        }
++        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
++        ImGui::TextDisabled("The game keeps its speed at every rate. Running now at %d FPS. With VSync on, "
++                            "choose at most your screen's refresh rate.", LifeKing_GameFps());
++        ImGui::PopTextWrapPos();
++    }
 +    constexpr std::array<const char*, 4> kFrameInterpolationModes{
 +        "Off", "60 FPS", "120 FPS", "180 FPS",
      };
@@ -16872,7 +17169,7 @@ index 6c2083a..33c40cd 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1286,7 +1584,81 @@ void DrawGraphicsSettings() {
+@@ -1286,7 +1661,81 @@ void DrawGraphicsSettings() {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
      ImGui::Separator();
@@ -16955,7 +17252,7 @@ index 6c2083a..33c40cd 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1390,7 +1762,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +1839,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -16964,7 +17261,7 @@ index 6c2083a..33c40cd 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +1857,7 @@ void DrawTopBar() {
+@@ -1485,7 +1934,7 @@ void DrawTopBar() {
      ImGui::End();
      if (!ImGui::BeginMainMenuBar()) return;
  
@@ -16973,7 +17270,7 @@ index 6c2083a..33c40cd 100644
      ImGui::Separator();
      const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
          return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +1905,18 @@ void DrawTopBar() {
+@@ -1533,6 +1982,18 @@ void DrawTopBar() {
          ImGui::EndMenu();
      }
  
@@ -16992,7 +17289,7 @@ index 6c2083a..33c40cd 100644
      const ImGuiStyle& style = ImGui::GetStyle();
      const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
      const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1547,6 +1931,12 @@ void DrawTopBar() {
+@@ -1547,6 +2008,12 @@ void DrawTopBar() {
      ImGui::EndMainMenuBar();
  }
  
@@ -17005,7 +17302,7 @@ index 6c2083a..33c40cd 100644
  // Steam's desktop layout maps B to Escape on Valve controllers.
  bool ValveControllerConnected() {
      int count = 0;
-@@ -1614,6 +2004,315 @@ void ApplyInputBlockState() {
+@@ -1614,8 +2081,391 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -17091,6 +17388,25 @@ index 6c2083a..33c40cd 100644
 +            }
 +        }
 +        return kGameMenuDisplayLabels[std::clamp(g_displayMode, 0, 2)];
++    }
++    if (key == "game_fps") {
++        // The game's own frame rate, after a restart (see the F10 combo).
++        static int chosenFps = RuntimeConfigFile::GameFps();
++        if (step != 0) {
++            // Auto, then each rate.
++            const int count = static_cast<int>(std::size(RuntimeConfigFile::kGameFpsChoices)) + 1;
++            const auto at = [](int i) { return i == 0 ? RuntimeConfigFile::kGameFpsAuto : RuntimeConfigFile::kGameFpsChoices[i - 1]; };
++            int index = 0;
++            for (int i = 0; i < count; ++i) {
++                if (at(i) == chosenFps) index = i;
++            }
++            index = (index + step + count) % count;
++            chosenFps = at(index);
++            const int fps = chosenFps;
++            QueueGameMenuChange([fps] { RuntimeConfigFile::SetGameFps(fps); });
++            RT_LOGF("lifeking", "options menu: frame rate %d (0 = Auto; after a restart)\n", fps);
++        }
++        return chosenFps == RuntimeConfigFile::kGameFpsAuto ? std::string("Auto") : std::to_string(chosenFps) + " FPS";
 +    }
 +    if (key == "vsync") {
 +        if (step != 0) {
@@ -17242,6 +17558,17 @@ index 6c2083a..33c40cd 100644
 +        }
 +        return g_cameraMode == 1 ? "Modern" : "Original";
 +    }
++    if (key == "confirm_button") {
++        if (step != 0) {
++            g_confirmButton = g_confirmButton == 1 ? 0 : 1;
++            const int bottom = g_confirmButton;
++            QueueGameMenuChange([bottom] {
++                PAD_HLE_SetLifeKingConfirmBottom(bottom == 1);
++                RuntimeConfigFile::SetConfirmButton(bottom == 1 ? "bottom" : "right");
++            });
++        }
++        return g_confirmButton == 1 ? "Xbox / PS" : "Nintendo";
++    }
 +    if (key == "mouse_sens") {
 +        if (step != 0) {
 +            const int percent = StepClamp(g_mouseSensitivityPercent, step * 10, 10, 500);
@@ -17255,6 +17582,49 @@ index 6c2083a..33c40cd 100644
 +            }
 +        }
 +        return Percent(g_mouseSensitivityPercent);
++    }
++    if (key == "language") {
++        // English and the languages that have a text pack; saved as [console] language. The game
++        // reads its text archives when it starts, so the new language shows after a restart.
++        struct GameLanguage {
++            const char* configName;
++            const char* label;  // in its own language (the game font has the accents)
++        };
++        static constexpr GameLanguage kGameLanguages[] = {
++            {"english", "English"}, {"french", "Fran\xC3\xA7" "ais"}, {"german", "Deutsch"},
++            {"spanish", "Espa\xC3\xB1" "ol"}, {"italian", "Italiano"},
++        };
++        static const std::vector<GameLanguage> available = [] {
++            std::vector<GameLanguage> list{kGameLanguages[0]};
++            const std::vector<std::string> installed = LifeKing_InstalledTextLanguages();
++            for (const GameLanguage& language : kGameLanguages) {
++                if (std::find(installed.begin(), installed.end(), language.configName) != installed.end()) {
++                    list.push_back(language);
++                }
++            }
++            return list;
++        }();
++        // A change is saved at the next Draw (QueueGameMenuChange); until then, answer the new value.
++        static std::string pending;
++        std::string saved = RuntimeConfigFile::Language();
++        if (!pending.empty() && pending != saved) {
++            saved = pending;
++        } else {
++            pending.clear();
++        }
++        int index = 0;
++        for (size_t i = 0; i < available.size(); ++i) {
++            if (saved == available[i].configName) index = static_cast<int>(i);
++        }
++        if (step != 0 && available.size() > 1) {
++            const int count = static_cast<int>(available.size());
++            index = (index + step + count) % count;
++            const std::string name = available[static_cast<size_t>(index)].configName;
++            pending = name;
++            QueueGameMenuChange([name] { RuntimeConfigFile::SetLanguage(name); });
++            RT_LOGF("lifeking", "options menu: language %s (after a restart)\n", name.c_str());
++        }
++        return available[static_cast<size_t>(index)].label;
 +    }
 +    if (key == "vibration") {
 +        if (step != 0) {
@@ -17320,8 +17690,11 @@ index 6c2083a..33c40cd 100644
 +
  void InitializeRuntimeSettings() noexcept {
      PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
++    PAD_HLE_SetLifeKingConfirmBottom(g_confirmButton == 1);
      InputBindings::Reload();
-@@ -1627,6 +2326,18 @@ void InitializeRuntimeSettings() noexcept {
+     controller_mapping_wizard::LoadPersistedMappings();
+     ApplyConfiguredMappings();
+@@ -1627,6 +2477,18 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -17340,7 +17713,7 @@ index 6c2083a..33c40cd 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2369,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +2520,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -17359,7 +17732,7 @@ index 6c2083a..33c40cd 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +2397,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +2548,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -17370,7 +17743,7 @@ index 6c2083a..33c40cd 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +2433,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +2584,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -17378,7 +17751,7 @@ index 6c2083a..33c40cd 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1727,11 +2447,27 @@ void Draw() noexcept {
+@@ -1727,11 +2598,27 @@ void Draw() noexcept {
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();

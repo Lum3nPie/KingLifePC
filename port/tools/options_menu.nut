@@ -87,9 +87,9 @@ class MenuOption extends Menu
 		_titles = [ "", "Controls", "Display", "Interface", "Sound" ];
 		_pages = [
 			[
-				{ label = "", key = "=Controls", help = "Camera mode, direction and mouse speed, controller vibration." },
-				{ label = "", key = "=Display", help = "Resolution, screen, field of view, detail and shadows." },
-				{ label = "", key = "=Interface", help = "The size of each part of the interface." },
+				{ label = "", key = "=Controls", help = "Camera mode, direction and mouse speed, vibration, confirm button." },
+				{ label = "", key = "=Display", help = "Resolution, screen, frame rate, field of view, detail and shadows." },
+				{ label = "", key = "=Interface", help = "Language, and the size of each part of the interface." },
 				{ label = "", key = "=Sound", help = "Volume of the game." },
 			],
 			[
@@ -97,11 +97,13 @@ class MenuOption extends Menu
 				{ label = "Camera Up/Down", key = "camera_ud", help = "Direction of the camera when you tilt it up or down." },
 				{ label = "Camera Left/Right", key = "camera_lr", help = "Direction of the camera when you turn it left or right." },
 				{ label = "Vibration", key = "vibration", help = "Controller vibration." },
+				{ label = "Confirm button", key = "confirm_button", help = "Nintendo: the right button confirms. Xbox / PlayStation: the bottom button confirms." },
 				{ label = "Mouse camera speed", key = "mouse_sens", help = "How fast the mouse turns the camera (Modern, or the right-button drag)." },
 			],
 			[
 				{ label = "Resolution", key = "resolution", help = "Size of the picture the game is drawn at. Auto follows the window." },
 				{ label = "Screen", key = "display", help = "Play in a window or full screen." },
+				{ label = "Frame rate", key = "game_fps", help = "Pictures per second; the game keeps its speed. Auto follows the screen. After a restart." },
 				{ label = "VSync", key = "vsync", help = "Waits for the screen between pictures, without tearing." },
 				{ label = "Show FPS", key = "fps", help = "Shows the number of pictures per second." },
 				{ label = "Field of view", key = "fov", help = "100% is the game's own view. Above widens it, below narrows it." },
@@ -111,6 +113,7 @@ class MenuOption extends Menu
 				{ label = "Soft shadows", key = "soft", help = "Blurs the edges of the shadows." },
 			],
 			[
+				{ label = "Language", key = "language", help = "Language of the text. It changes when you restart the game." },
 				{ label = "Clock", key = "ui0", help = "The clock in the top-left corner, with crystals, gil and happiness." },
 				{ label = "Notifications", key = "ui1", help = "The messages that slide in at the top right." },
 				{ label = "Dialogue", key = "ui2", help = "Speech bubbles and event message windows." },

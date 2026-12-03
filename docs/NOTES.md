@@ -83,6 +83,16 @@ Symptom: frame drops when Chime appears and while a building goes up; the game i
   - Simulation timers counted in frames (data patch): ArchParty.FRAMES_PER_STEP 60 -> 120 (adventurers came home early), city villager pop check `time % 60` -> 120, party creation check `gameTime % 90` -> 180. The displayed clock already scales (ONE_HOUR_FRAME = 21*CGetFPS). Left as is: villager AI random checks (`_algoCheckTimer % 60/150/200`, `_algoTimer % 10`), which only fire twice as often.
   - Status 2026-11-27: Liara validated gameplay, cutscenes, construction and menus at 60 FPS. Still to check: the in-game clock speed.
 - Versioning (Liara, 2026-11-27): the app is "KingLife <version>" (window title, startup screen, F10 bar), version written once in `runtime/include/lifeking_version.h` (LIFEKING_VERSION); bump it and tag `v<version>` together. v0.3 = 60 FPS fixes (keyboard cursor, adventures) + controller by position.
+- v0.9 (2026-12-03): frame rate of your choice, [video] game_fps (0 = Auto, 30, 60, 90, 120; 120 at
+  most, Liara), F10 "Frame rate" and the Options menu (key game_fps), after a restart; LIFEKING_FPS
+  overrides. lifeking_natives.cpp: GameFps() (Auto = highest choice <= the primary display's refresh
+  rate, from SDL), StepScale() = 30/N for constant-rate g3d animations, the particle effects (an
+  accumulator runs 0x800BBBA0 30 times a second) and the menu animations; vi.cpp IntervalForFormat
+  gives 1e6/N us retraces above 60 (the game still waits one retrace per frame). The script timers
+  that were doubled for 60 now count in GAME_FPS (EFFECT_TIME = GAME_FPS/5, FRAMES_PER_STEP =
+  2*GAME_FPS, villager check % (2*GAME_FPS), party check % (3*GAME_FPS)), so the patched archive is the
+  same at every rate and is used at 30 too (LIFEKING_ORIGINAL_DATA=1 reads the game's own contents).
+  To check: Liara found the building construction perhaps a bit fast above 60 (not sure).
 - v0.2 (2026-11-27): 60 FPS is the default (`LIFEKING_FPS=30` for the original); without `LIFEKING_OVERLAY_ROOT` the runtime takes `port/lifeking-mod60` next to `lifeking-data`, and build.ps1 regenerates it. The app is KingLife: `KingLife.exe` (CMake OUTPUT_NAME of the WiiCompiled target, ninja target still `WiiCompiled`), window title from base_product.cpp, icon `runtime/resources/KingLife.ico` drawn by `port/tools/make_icon.py`. Settings, saves and logs stay in `%LOCALAPPDATA%\WiiCompiled`. Local launchers: "Lancer KingLife.cmd", "(30 FPS)", "(mesures)".
   - Traces (LIFEKING_ANIM_TRACE=1, set by the launcher): per-kind animation stats, rate setters by call site, model clock (CUpdateModels us) and halved/full steps every 300 frames.
 - Note: from Claude's shell `%LOCALAPPDATA%\WiiCompiled\Config.toml` reads as a stale copy; trust the `[runtime-config] ... loaded` line of console.log for the settings in use.

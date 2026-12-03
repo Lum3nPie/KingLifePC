@@ -1,4 +1,4 @@
-# KingLife: My Life as a King PC port (v0.8)
+# KingLife: My Life as a King PC port (v0.9)
 
 A native Windows build of *My Life as a King* (WiiWare, PAL, `WFCP`), made by **static
 recompilation**: the game's PowerPC code is translated to C++ by
@@ -16,7 +16,7 @@ reuses the foreign-game patches of
 [HarvestMoonAnimalParadeRecomp](https://github.com/RodoLy/HarvestMoonAnimalParadeRecomp) (GPL-3.0).
 The decompilation in the rest of this repository keeps its own licence.
 
-## What works (v0.8)
+## What works (v0.9)
 
 - Boots to the title screen, new game, prologue and play.
 - Controls: any pad (Xbox Series, DualSense...) through SDL, keyboard, mouse as the pointer. The
@@ -25,10 +25,12 @@ The decompilation in the rest of this repository keeps its own licence.
   (Xbox Y) is the top view. Both axes of the right stick are turned around, so the view moves the
   way it is pushed. F10 opens the settings (bindings, graphics API, resolution...).
 - Sound, 16:9 picture that keeps its shape in any window size or in full screen (black bars).
-- **Native 60 FPS** (new in v0.2): the game logic runs at 60 Hz with game, animations, cutscenes,
-  effects, menus and music at their normal speed, without frame interpolation. `LIFEKING_FPS=30`
-  gives the original 30 FPS. The 60 FPS mode needs a patched copy of the data archive, which
-  `build.ps1` makes from your own content 2 into `port/lifeking-mod60` (see `docs/NOTES.md`).
+- **Frame rate of your choice** (new in v0.9; native 60 FPS since v0.2): F10 and the game's Options
+  menu offer Auto (the highest the screen shows), 30 (the original), 60, 90 or 120 FPS, after a
+  restart. The game logic runs at that rate with game, animations, cutscenes, effects, menus and music
+  at their normal speed, without frame interpolation. `LIFEKING_FPS=<rate>` overrides the setting.
+  It needs a patched copy of the data archive, the same for every rate, which `build.ps1` makes from
+  your own content 2 into `port/lifeking-mod60` (see `docs/NOTES.md`).
 - The app is called **KingLife** (`KingLife.exe`, blue crystal icon drawn by `tools/make_icon.py`); the
   window shows "KingLife <version>", written once in `runtime/include/lifeking_version.h`.
 

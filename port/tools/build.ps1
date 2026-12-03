@@ -41,6 +41,9 @@ try {
     if (Test-Path (Join-Path $tools '..\lifeking-data\content\00000002.app')) {
         python -I (Join-Path $tools 'make_fps60_scripts.py') | Out-Null
         if ($LASTEXITCODE) { throw 'make_fps60_scripts failed' }
+        # Text language packs (port/lifeking-lang -> port/lifeking-mod60/lang), made from the 60 FPS archives.
+        python -I (Join-Path $tools 'make_lang_packs.py') | Out-Null
+        if ($LASTEXITCODE) { throw 'make_lang_packs failed' }
     }
     'build ok'
 } finally { Pop-Location }
