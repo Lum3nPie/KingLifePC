@@ -14,3 +14,15 @@
   The game text is English only in 1.0.
 
 Make the package (maintainer PC): `pwsh launcher/build/Package-KingLife.ps1 [-Zip]` → `launcher/dist/KingLife-1.0`.
+
+Package notes (tested 2026-12-03 on the maintainer PC):
+
+- `Package-KingLife.ps1` calls the upstream `Prepare-PortableTools.ps1`, `Prepare-Dependencies.ps1` and
+  `Prepare-NativePrebuilt.ps1` of `port/Wiicompiled/Launcher` (cache in its `artifacts/`) but not `Build-Installer.ps1`
+  (its checks are for Mario Kart Wii). `Prepare-NativePrebuilt.ps1` cannot harvest from a path with spaces, so it
+  runs through a junction `%ProgramData%\KingLife\wiicompiled`.
+- The package (about 1.2 GB, mostly llvm-mingw) is checked for game code and data before it is kept: game file
+  types, workspace folders `Assets`/`generated`, the SHA-1 of every pinned content, translated function names.
+- Test install without the window: `"KingLife Launcher.exe" --install <dump or .wad> <folder> [--dlc <dlc>] --log <file>`.
+  On this PC: about 45 s (precompiled aurora/runtime, x86-64-v3), folder and WAD dumps give the same data; the
+  patched archives are byte-identical to `port/tools/make_fps60_scripts.py --out` with the same rules.

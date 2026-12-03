@@ -184,6 +184,9 @@ internal static class GameBuilder
             StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = work,
         };
+        // A PowerShell 7 parent leaves its module path in the environment; Windows PowerShell would then
+        // fail to load its own modules (Get-FileHash, Get-CimInstance...). Let it rebuild its default.
+        psi.Environment.Remove("PSModulePath");
         foreach (var a in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                      "-File", Path.Combine(work, "KingLifeBuild.ps1"), "-Workspace", work, "-Toolkit", package.Toolkit,
                      "-Output", target.Root, "-Jobs", Environment.ProcessorCount.ToString() })

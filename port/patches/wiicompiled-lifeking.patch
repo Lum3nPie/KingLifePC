@@ -1328,16 +1328,20 @@ index e3ba175..2b5bca9 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..8c48bc4
+index 0000000..47a029c
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,10 @@
 +#pragma once
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "0.9"
++#define LIFEKING_VERSION "1.0"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
++
++// KingLife 1.0: the game text is English only. The language choice (F10, Options > Interface) is
++// locked, [console] language is read as "english", and no text pack is offered (Liara, 2026-12-03).
++#define LIFEKING_LANGUAGE_LOCKED 1
 diff --git a/runtime/include/perf_stats.h b/runtime/include/perf_stats.h
 index 4152ec0..cc9a849 100644
 --- a/runtime/include/perf_stats.h
@@ -1404,10 +1408,18 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..96c3994 100644
+index ea5a12b..4c12958 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
-@@ -40,6 +40,9 @@ struct RuntimeUserConfig {
+@@ -20,6 +20,7 @@
+ #include <vector>
+ #include <toml.hpp>
+ #include "platform/host_platform.h"
++#include "lifeking_version.h"
+ #ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -40,6 +41,9 @@ struct RuntimeUserConfig {
      std::optional<uint32_t> windowWidth;
      std::optional<uint32_t> windowHeight;
      std::optional<float> resolutionMultiplier;
@@ -1417,7 +1429,7 @@ index ea5a12b..96c3994 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -51,6 +54,35 @@ struct RuntimeUserConfig {
+@@ -51,6 +55,35 @@ struct RuntimeUserConfig {
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
      std::optional<bool> showFps;
@@ -1453,7 +1465,7 @@ index ea5a12b..96c3994 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,11 +118,20 @@ struct RuntimeUserConfig {
+@@ -86,11 +119,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1474,7 +1486,7 @@ index ea5a12b..96c3994 100644
      // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
      std::optional<bool> motionTrick;
      std::optional<int32_t> motionTrickSensitivity;
-@@ -139,13 +180,37 @@ inline std::string Trim(std::string_view text) {
+@@ -139,13 +181,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1513,7 +1525,7 @@ index ea5a12b..96c3994 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +233,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +234,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1522,7 +1534,7 @@ index ea5a12b..96c3994 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +252,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +253,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1536,7 +1548,7 @@ index ea5a12b..96c3994 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -298,6 +370,10 @@ inline void EnsureConfigFile() {
+@@ -298,6 +371,10 @@ inline void EnsureConfigFile() {
                "# replacement would need. Both are read once, at startup.\n"
                "texture_replacements = false\n"
                "texture_dumps = false\n\n"
@@ -1547,7 +1559,7 @@ index ea5a12b..96c3994 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -400,6 +476,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +477,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      }
  
      config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
@@ -1555,7 +1567,7 @@ index ea5a12b..96c3994 100644
      config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
      if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
          config.motionTrickSensitivity = *value;
-@@ -439,6 +516,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +517,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1566,7 +1578,7 @@ index ea5a12b..96c3994 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,6 +545,62 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,6 +546,62 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1629,7 +1641,7 @@ index ea5a12b..96c3994 100644
      config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
      config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
-@@ -618,6 +755,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +756,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1644,7 +1656,7 @@ index ea5a12b..96c3994 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +810,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +811,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1659,12 +1671,12 @@ index ea5a12b..96c3994 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +833,105 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +834,105 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
 +inline bool SetLanguage(std::string value) {
-+    if (!IsSupportedLanguage(value)) {
++    if (LIFEKING_LANGUAGE_LOCKED || !IsSupportedLanguage(value)) {
 +        return false;
 +    }
 +    Mutable().language = value;
@@ -1765,7 +1777,7 @@ index ea5a12b..96c3994 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -719,6 +966,20 @@ inline bool SetRumbleEnabled(bool value) {
+@@ -719,6 +967,20 @@ inline bool SetRumbleEnabled(bool value) {
      return WriteSetting("controller", "rumble", value ? "true" : "false");
  }
  
@@ -1786,7 +1798,7 @@ index ea5a12b..96c3994 100644
  inline bool MotionTrickEnabled(bool fallback = false) {
      return Get().motionTrick.value_or(fallback);
  }
-@@ -848,6 +1109,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1110,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1797,12 +1809,17 @@ index ea5a12b..96c3994 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1244,119 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1245,124 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
 +inline std::string Language(std::string fallback = "english") {
++#if LIFEKING_LANGUAGE_LOCKED
++    (void)fallback;
++    return "english";
++#else
 +    return Get().language.value_or(std::move(fallback));
++#endif
 +}
 +
 +// The language as the console reports it to the game (see kConsoleLanguages).
@@ -1917,7 +1934,7 @@ index ea5a12b..96c3994 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -1036,7 +1410,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +1416,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -14739,14 +14756,15 @@ index ef9caac..b5dd2dc 100644
  } // anonymous namespace
  
 diff --git a/runtime/src/hle/storage/nand_isfs.cpp b/runtime/src/hle/storage/nand_isfs.cpp
-index 6111b20..0d540db 100644
+index 6111b20..b354cdd 100644
 --- a/runtime/src/hle/storage/nand_isfs.cpp
 +++ b/runtime/src/hle/storage/nand_isfs.cpp
-@@ -6,6 +6,14 @@
+@@ -6,6 +6,15 @@
  
  #include "discord_presence.h"
  #include "runtime_log.h"
 +#include "runtime_config.h"
++#include "lifeking_version.h"
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
@@ -14757,7 +14775,7 @@ index 6111b20..0d540db 100644
  
  extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
  
-@@ -64,6 +72,158 @@ static constexpr uint32_t ES_IOCTL_GETDEVICEID = 0x07;
+@@ -64,6 +73,158 @@ static constexpr uint32_t ES_IOCTL_GETDEVICEID = 0x07;
  static constexpr uint32_t ES_IOCTL_GETDEVICECERT = 0x1E;
  static constexpr uint32_t ES_IOCTL_GETTITLEID = 0x20;
  static constexpr uint32_t ES_IOCTL_SIGN = 0x30;
@@ -14901,7 +14919,7 @@ index 6111b20..0d540db 100644
 +std::vector<std::string> LifeKing_InstalledTextLanguages() {
 +    std::vector<std::string> languages;
 +    const std::filesystem::path overlayRoot = LifeKingOverlayRoot();
-+    if (overlayRoot.empty()) {
++    if (LIFEKING_LANGUAGE_LOCKED || overlayRoot.empty()) {
 +        return languages;
 +    }
 +    std::error_code ec;
@@ -14916,7 +14934,7 @@ index 6111b20..0d540db 100644
  static constexpr uint32_t DOLPHIN_IOCTL_GET_ELAPSED_TIME = 0x01;
  static constexpr uint32_t DOLPHIN_IOCTL_GET_VERSION = 0x02;
  static constexpr uint32_t DOLPHIN_IOCTL_GET_SPEED_LIMIT = 0x03;
-@@ -110,7 +270,7 @@ static IosVector ReadIosVector(uint32_t vectorPtr, uint32_t index) {
+@@ -110,7 +271,7 @@ static IosVector ReadIosVector(uint32_t vectorPtr, uint32_t index) {
  
  static uint64_t CurrentMkwTitleId() {
      uint32_t low = CurrentMkwTitleIdLo();
@@ -14925,7 +14943,7 @@ index 6111b20..0d540db 100644
  }
  
  static bool WriteGuestBytes(uint32_t address, uint32_t size, const uint8_t* data, size_t dataSize) {
-@@ -871,7 +1031,7 @@ int32_t ISFS_OpenLib_Initialize(CpuContext* ctx) {
+@@ -871,7 +1032,7 @@ int32_t ISFS_OpenLib_Initialize(CpuContext* ctx) {
      
      // Create the title data directory if it doesn't exist
      char titleId[32];
@@ -14934,7 +14952,7 @@ index 6111b20..0d540db 100644
      char gameId[32];
      std::snprintf(gameId, sizeof(gameId), "%08x", CurrentMkwTitleIdLo());
      CreateDirectoryPath(GetNandBasePath() / "title" / titleId / gameId / "data");
-@@ -1017,6 +1177,46 @@ static int32_t HandleIsfsReadDir(uint32_t numIn, uint32_t numOut, uint32_t vecto
+@@ -1017,6 +1178,46 @@ static int32_t HandleIsfsReadDir(uint32_t numIn, uint32_t numOut, uint32_t vecto
      return ISFS_OK;
  }
  
@@ -14981,7 +14999,7 @@ index 6111b20..0d540db 100644
  extern "C" int32_t NAND_IOS_Ioctlv_HLE(
      uint32_t fd,
      uint32_t cmd,
-@@ -1047,6 +1247,9 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
+@@ -1047,6 +1248,9 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
          if (cmd == ISFS_IOCTL_READDIR) {
              return HandleIsfsReadDir(numIn, numOut, vectorPtr);
          }
@@ -14991,7 +15009,7 @@ index 6111b20..0d540db 100644
          return ISFS_OK;
      }
  
-@@ -1116,6 +1319,110 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
+@@ -1116,6 +1320,110 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
                  return ISFS_OK;
              }
  
@@ -16476,7 +16494,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..110a8f2 100644
+index 6c2083a..7cb6617 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,11 @@
@@ -16875,7 +16893,7 @@ index 6c2083a..110a8f2 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1298,205 @@ void DrawAudioSettings() {
+@@ -1144,24 +1298,207 @@ void DrawAudioSettings() {
      }
  }
  
@@ -17012,6 +17030,8 @@ index 6c2083a..110a8f2 100644
 -        RuntimeConfigFile::SetForceAspect(g_forceAspect);
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
++    } else if (IsLifeKingGame() && LIFEKING_LANGUAGE_LOCKED) {
++        ImGui::TextDisabled("English only in KingLife " LIFEKING_VERSION ": the language choice is disabled.");
 +    } else if (IsLifeKingGame() && kChoices.size() == 1) {
 +        ImGui::TextDisabled("No other language is installed (port/lifeking-lang, make_lang_packs.py).");
 +    }
@@ -17094,7 +17114,7 @@ index 6c2083a..110a8f2 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1507,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +1509,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -17104,7 +17124,7 @@ index 6c2083a..110a8f2 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1521,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +1523,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -17117,7 +17137,7 @@ index 6c2083a..110a8f2 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1545,48 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +1547,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -17169,7 +17189,7 @@ index 6c2083a..110a8f2 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1286,7 +1661,81 @@ void DrawGraphicsSettings() {
+@@ -1286,7 +1663,81 @@ void DrawGraphicsSettings() {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
      ImGui::Separator();
@@ -17252,7 +17272,7 @@ index 6c2083a..110a8f2 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1390,7 +1839,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +1841,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -17261,7 +17281,7 @@ index 6c2083a..110a8f2 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +1934,7 @@ void DrawTopBar() {
+@@ -1485,7 +1936,7 @@ void DrawTopBar() {
      ImGui::End();
      if (!ImGui::BeginMainMenuBar()) return;
  
@@ -17270,7 +17290,7 @@ index 6c2083a..110a8f2 100644
      ImGui::Separator();
      const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
          return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +1982,18 @@ void DrawTopBar() {
+@@ -1533,6 +1984,18 @@ void DrawTopBar() {
          ImGui::EndMenu();
      }
  
@@ -17289,7 +17309,7 @@ index 6c2083a..110a8f2 100644
      const ImGuiStyle& style = ImGui::GetStyle();
      const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
      const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1547,6 +2008,12 @@ void DrawTopBar() {
+@@ -1547,6 +2010,12 @@ void DrawTopBar() {
      ImGui::EndMainMenuBar();
  }
  
@@ -17302,7 +17322,7 @@ index 6c2083a..110a8f2 100644
  // Steam's desktop layout maps B to Escape on Valve controllers.
  bool ValveControllerConnected() {
      int count = 0;
-@@ -1614,8 +2081,391 @@ void ApplyInputBlockState() {
+@@ -1614,8 +2083,391 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -17694,7 +17714,7 @@ index 6c2083a..110a8f2 100644
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +2477,18 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,6 +2479,18 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -17713,7 +17733,7 @@ index 6c2083a..110a8f2 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2520,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +2522,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -17732,7 +17752,7 @@ index 6c2083a..110a8f2 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +2548,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +2550,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -17743,7 +17763,7 @@ index 6c2083a..110a8f2 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +2584,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +2586,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -17751,7 +17771,7 @@ index 6c2083a..110a8f2 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1727,11 +2598,27 @@ void Draw() noexcept {
+@@ -1727,11 +2600,27 @@ void Draw() noexcept {
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();

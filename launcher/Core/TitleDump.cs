@@ -129,6 +129,10 @@ internal sealed class TitleDump
             var file = new[] { $"{content.Index:x8}.app", $"{content.Id:x8}.app", $"{content.Index:X8}.app", $"{content.Id:X8}.app",
                                $"{content.Id:x8}", $"{content.Index:x8}" }
                 .Select(n => Path.Combine(folder, n)).FirstOrDefault(File.Exists);
+            // Extraction tools often save the program content as main.dol instead of 00000001.app.
+            if (file is null && kind == DumpKind.Game && content.Index == Pins.DolContentIndex &&
+                File.Exists(Path.Combine(folder, "main.dol")))
+                file = Path.Combine(folder, "main.dol");
             if (file is null) continue; // CheckComplete decides whether this is an error
             var data = File.ReadAllBytes(file);
             if ((ulong)data.Length >= content.Size)

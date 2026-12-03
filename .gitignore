@@ -48,3 +48,6 @@ port/run.err
 *.brres
 *.arc
 *.brsar
+
+# Launcher package scripts (the build/ rule above would hide them)
+!launcher/build/
