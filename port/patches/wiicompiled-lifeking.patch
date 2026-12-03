@@ -1232,10 +1232,10 @@ index 0000000..15ca9df
 +
 +} // namespace HangWatch
 diff --git a/runtime/include/hle_stubs.h b/runtime/include/hle_stubs.h
-index e3ba175..f5e8101 100644
+index e3ba175..2b5bca9 100644
 --- a/runtime/include/hle_stubs.h
 +++ b/runtime/include/hle_stubs.h
-@@ -17,7 +17,64 @@ void VI_HLE_WaitForNextRetracePoll();
+@@ -17,7 +17,67 @@ void VI_HLE_WaitForNextRetracePoll();
  // for the GXCopyDisp producer path and false for retrace-context presents.
  void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace);
  bool VI_HLE_IsAdvancingRetrace();
@@ -1291,6 +1291,9 @@ index e3ba175..f5e8101 100644
 +struct CpuContext;
 +void LifeKing_UiScaleFrame(CpuContext* ctx);
 +constexpr float kGX_HLE_WorldCameraMaxScale = 6.0f;  // a world camera's x scale (2n / (r - l)) at most
++// How much closer the near plane of a widened world camera comes on the GPU (gx_transform.cpp): above
++// 100% field of view, a near plane under 1 is divided by this. The fog (gx_pixel.cpp) follows it.
++constexpr float kGX_HLE_FieldOfViewNearDivisor = 4.0f;
 +// How many times VI_HLE_NoteWorldDrawn has been called: a game can tell which of its own draw calls
 +// drew the 3D world.
 +uint32_t VI_HLE_WorldProjections();
@@ -1300,7 +1303,7 @@ index e3ba175..f5e8101 100644
  void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros);
  void Audio_HLE_Poll(CpuContext* ctx);
  // Deferred twin of Audio_HLE_Poll for the long host waits that already service
-@@ -47,3 +104,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
+@@ -47,3 +107,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
  #define PPC_NATIVE_OVERRIDE_VOID(addr_hex, name, arg_list, call_list) \
      [[maybe_unused]] static void native_signature_##addr_hex arg_list { name call_list; } \
      REGISTER_NATIVE_FUNCTION(0x##addr_hex, name)
@@ -1325,7 +1328,7 @@ index e3ba175..f5e8101 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..aeab306
+index 0000000..312a352
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,6 @@
@@ -1333,7 +1336,7 @@ index 0000000..aeab306
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "0.5"
++#define LIFEKING_VERSION "0.8"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 diff --git a/runtime/include/perf_stats.h b/runtime/include/perf_stats.h
 index 4152ec0..cc9a849 100644
@@ -1401,7 +1404,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..d6891dd 100644
+index ea5a12b..9ce726a 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -40,6 +40,9 @@ struct RuntimeUserConfig {
@@ -1414,7 +1417,7 @@ index ea5a12b..d6891dd 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -51,6 +54,27 @@ struct RuntimeUserConfig {
+@@ -51,6 +54,31 @@ struct RuntimeUserConfig {
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
      std::optional<bool> showFps;
@@ -1428,6 +1431,10 @@ index ea5a12b..d6891dd 100644
 +    // [video] shadow_distance: how far the character shadows reach, "near" (the game's own), "medium"
 +    // or "far" (My Life as a King, lifeking_shadows.cpp).
 +    std::optional<std::string> shadowDistance;
++    // [camera] mode: "original" (the game's camera) or "modern" (free camera around the king in play,
++    // My Life as a King, lifeking_camera.cpp).
++    std::optional<std::string> cameraMode;
++    std::optional<float> mouseSensitivity;  // camera.mouse_sensitivity, 1 = the default
 +    // [ui_scale] <category> = 0.5..1: how big each kind of on-screen element is drawn, per category
 +    // (My Life as a King, lifeking_ui_scale.cpp). A missing category is the game's own size (1).
 +    std::map<std::string, float> uiScale;
@@ -1442,7 +1449,7 @@ index ea5a12b..d6891dd 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,6 +110,12 @@ struct RuntimeUserConfig {
+@@ -86,6 +114,12 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1455,7 +1462,7 @@ index ea5a12b..d6891dd 100644
      // Controller mappings use Wii/GameCube button names as keys and up to two
      // comma-separated SDL-style physical button names ("south", or
      // "dpad_up,left_shoulder") as values; pressing either bound button counts.
-@@ -139,13 +169,37 @@ inline std::string Trim(std::string_view text) {
+@@ -139,13 +173,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1494,7 +1501,7 @@ index ea5a12b..d6891dd 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +222,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +226,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1503,7 +1510,7 @@ index ea5a12b..d6891dd 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +241,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +245,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1517,7 +1524,7 @@ index ea5a12b..d6891dd 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -298,6 +359,10 @@ inline void EnsureConfigFile() {
+@@ -298,6 +363,10 @@ inline void EnsureConfigFile() {
                "# replacement would need. Both are read once, at startup.\n"
                "texture_replacements = false\n"
                "texture_dumps = false\n\n"
@@ -1528,7 +1535,7 @@ index ea5a12b..d6891dd 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -439,6 +504,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +508,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1539,7 +1546,7 @@ index ea5a12b..d6891dd 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,6 +533,59 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,6 +537,61 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1547,6 +1554,8 @@ index ea5a12b..d6891dd 100644
 +    config.shadowResolution = FindConfigValue<int64_t>(document, "video", "shadow_resolution");
 +    config.shadowSoftness = FindConfigFloat(document, "video", "shadow_softness");
 +    config.shadowDistance = FindConfigValue<std::string>(document, "video", "shadow_distance");
++    config.cameraMode = FindConfigValue<std::string>(document, "camera", "mode");
++    config.mouseSensitivity = FindConfigFloat(document, "camera", "mouse_sensitivity");
 +    if (document.contains("ui_scale") && document.at("ui_scale").is_table()) {
 +        for (const auto& [key, value] : document.at("ui_scale").as_table()) {
 +            (void)value;
@@ -1599,7 +1608,7 @@ index ea5a12b..d6891dd 100644
      config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
      config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
-@@ -618,6 +740,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +746,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1614,7 +1623,7 @@ index ea5a12b..d6891dd 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +795,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +801,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1629,7 +1638,7 @@ index ea5a12b..d6891dd 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +818,69 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +824,85 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -1684,6 +1693,22 @@ index ea5a12b..d6891dd 100644
 +    return WriteSetting("video", "shadow_distance", FormatString(value));
 +}
 +
++inline bool SetCameraMode(std::string_view value) {
++    Mutable().cameraMode = std::string(value);
++    return WriteSetting("camera", "mode", FormatString(value));
++}
++
++inline constexpr float kMinMouseSensitivity = 0.1f;
++inline constexpr float kMaxMouseSensitivity = 5.0f;
++
++inline bool SetMouseSensitivity(float value) {
++    value = std::clamp(value, kMinMouseSensitivity, kMaxMouseSensitivity);
++    Mutable().mouseSensitivity = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("camera", "mouse_sensitivity", formatted.str());
++}
++
 +inline bool SetShadowSoftness(float value) {
 +    Mutable().shadowSoftness = value;
 +    std::ostringstream formatted;
@@ -1699,7 +1724,7 @@ index ea5a12b..d6891dd 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -848,6 +1044,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1066,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1710,7 +1735,7 @@ index ea5a12b..d6891dd 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1179,100 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1201,113 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -1786,6 +1811,19 @@ index ea5a12b..d6891dd 100644
 +    return static_cast<int>(std::clamp<int64_t>(Get().shadowResolution.value_or(fallback), 0, 8192));
 +}
 +
++inline std::string CameraMode(std::string_view fallback = "original") {
++    const auto& value = Get().cameraMode;
++    if (value && (*value == "original" || *value == "modern")) {
++        return *value;
++    }
++    return std::string(fallback);
++}
++
++inline float MouseSensitivity(float fallback = 1.0f) {
++    const float value = Get().mouseSensitivity.value_or(fallback);
++    return std::isfinite(value) ? std::clamp(value, kMinMouseSensitivity, kMaxMouseSensitivity) : fallback;
++}
++
 +inline std::string ShadowDistance(std::string_view fallback = "medium") {
 +    const auto& value = Get().shadowDistance;
 +    if (value && (*value == "near" || *value == "medium" || *value == "far")) {
@@ -1811,7 +1849,7 @@ index ea5a12b..d6891dd 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -1036,7 +1326,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +1361,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -1832,6 +1870,28 @@ index ea5a12b..d6891dd 100644
  }
  
  /// The canonical Retro Rewind installation the frontend owns, or "" when none is recorded.
+diff --git a/runtime/include/settings_overlay.h b/runtime/include/settings_overlay.h
+index 631eb3a..b8b1c47 100644
+--- a/runtime/include/settings_overlay.h
++++ b/runtime/include/settings_overlay.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <string>
++
+ #include <aurora/aurora.h>
+ #include <aurora/event.h>
+ 
+@@ -12,6 +14,9 @@ void Draw() noexcept;
+ bool StartupScreenVisible() noexcept;
+ void NotifyStrapInputAccepted() noexcept;
+ void AdvancePresentedFrame() noexcept;
++// A command of the game's own Options menu (My Life as a King, hle/lifeking_options.cpp):
++// "#lk:<get|prev|next>:<setting>:<key>,<key>..."; answers the values of the keys, one row each.
++std::string GameMenuCommand(const std::string& command) noexcept;
+ // Put host controllers back to a neutral state before the process ends.
+ void ReleaseControllers() noexcept;
+ } // namespace settings_overlay
 diff --git a/runtime/resources/KingLife.ico b/runtime/resources/KingLife.ico
 new file mode 100644
 index 0000000000000000000000000000000000000000..8f41432898cc9812c62acfc007b0d6cfceec9682
@@ -5626,10 +5686,10 @@ index 0000000..bbd9a1f
 +bool AnimalParadePlayerPosition(float feet[3]);
 diff --git a/runtime/src/hle/game_mods/free_camera.cpp b/runtime/src/hle/game_mods/free_camera.cpp
 new file mode 100644
-index 0000000..73b5232
+index 0000000..f054073
 --- /dev/null
 +++ b/runtime/src/hle/game_mods/free_camera.cpp
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,664 @@
 +// Harvest Moon: Animal Parade mod "free_camera": the camera turns around the player with the right
 +// stick, as in today's games, while the left stick walks as always. Off unless Config.toml says
 +//   [mods]
@@ -5887,7 +5947,8 @@ index 0000000..73b5232
 +    Input in;
 +    auto keep = [](float& into, float value) { if (std::fabs(value) > std::fabs(into)) into = value; };
 +    int count = 0;
-+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
++    // While controller detection holds SDL's joystick lock, only the keyboard is read.
++    SDL_JoystickID* ids = PADSDLReady() ? SDL_GetGamepads(&count) : nullptr;
 +    for (int i = 0; ids != nullptr && i < count; ++i) {
 +        SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
 +        if (pad == nullptr) {
@@ -10052,7 +10113,7 @@ index b8270a9..dfe62fc 100644
  }
  
 diff --git a/runtime/src/hle/gx/gx_pixel.cpp b/runtime/src/hle/gx/gx_pixel.cpp
-index 68182a5..5dd834a 100644
+index 68182a5..d10f141 100644
 --- a/runtime/src/hle/gx/gx_pixel.cpp
 +++ b/runtime/src/hle/gx/gx_pixel.cpp
 @@ -1,11 +1,13 @@
@@ -10069,6 +10130,21 @@ index 68182a5..5dd834a 100644
      GX_DEFER_CALL(GX__SetBlendMode_8017277c, t, s, d, op);
      GXSetBlendMode(static_cast<GXBlendMode>(t), static_cast<GXBlendFactor>(s),
                     static_cast<GXBlendFactor>(d), static_cast<GXLogicOp>(op));
+@@ -68,6 +70,14 @@ PPC_NATIVE_OVERRIDE_VOID(8017295c, GX__SetDstAlpha_8017295c, (uint32_t en, uint3
+ 
+ extern "C" void GX__SetFog_801722cc(uint32_t t, float sz, float ez, float nz, float fz, uint32_t cp) {
+     const GXColor color = DecodeGxColor(Memory::Read32(cp));
++    // Perspective fog turns the depth back into a distance from the near and far planes it is given
++    // (fog.a / (fog.b - z)). Above 100% field of view a world camera's near plane is brought closer on
++    // the GPU (ApplyFieldOfView, gx_transform.cpp), so with the game's own near plane every depth read
++    // as nearer: fog covered the castle on the title screen. The fog gets the same near plane, so it
++    // stays at the distances the game set, whatever the field of view.
++    if ((t & 0x08u) == 0 && GX_HLE_FieldOfViewScale() > 1.0f && nz > 0.0f && nz < 1.0f && fz > nz) {
++        nz /= kGX_HLE_FieldOfViewNearDivisor;
++    }
+     GxWorker::Run([=] { GXSetFog((GXFogType)t, sz, ez, nz, fz, color); });
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801722cc, GX__SetFog_801722cc, (uint32_t t, float sz, float ez, float nz, float fz, uint32_t cp), (t, sz, ez, nz, fz, cp));
 diff --git a/runtime/src/hle/gx/gx_stream_common.h b/runtime/src/hle/gx/gx_stream_common.h
 index 006ab47..3fa3d64 100644
 --- a/runtime/src/hle/gx/gx_stream_common.h
@@ -10184,7 +10260,7 @@ index 0f79533..a848636 100644
          // The CPU-side SDK reads the GXTexObj at call time; the texture data itself is read later.
          std::optional<TexObjBytes> bytes;
 diff --git a/runtime/src/hle/gx/gx_transform.cpp b/runtime/src/hle/gx/gx_transform.cpp
-index 54e15fa..7df371f 100644
+index 54e15fa..3683d32 100644
 --- a/runtime/src/hle/gx/gx_transform.cpp
 +++ b/runtime/src/hle/gx/gx_transform.cpp
 @@ -1,6 +1,14 @@
@@ -10274,7 +10350,7 @@ index 54e15fa..7df371f 100644
 +constexpr float kWorldCameraMaxCot = kGX_HLE_WorldCameraMaxScale;
 +static std::atomic<float> g_fieldOfViewScale{1.0f};
 +// How much closer the near plane comes for a widened world camera (see ApplyFieldOfView).
-+constexpr double kFieldOfViewNearDivisor = 4.0;
++constexpr double kFieldOfViewNearDivisor = kGX_HLE_FieldOfViewNearDivisor;
 +
 +// While > 0 the field of view is the game's own (GX_HLE_SuppressFieldOfView): My Life as a King
 +// draws the characters of its rooms (Chime, the chancellor, the signboard...) as 3D models inside a
@@ -10534,18 +10610,36 @@ index ac8983e..9f64a86 100644
                  g_consumerWaiting.store(true, std::memory_order_seq_cst);
                  while (g_head.load(std::memory_order_seq_cst) == tail && !g_stop.load(std::memory_order_acquire)) {
 diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
-index c0c6b67..085ceb2 100644
+index c0c6b67..ce905bd 100644
 --- a/runtime/src/hle/input/pad.cpp
 +++ b/runtime/src/hle/input/pad.cpp
-@@ -3,6 +3,7 @@
+@@ -1,17 +1,25 @@
+ #include "hle_stubs.h"
+ #include "memory.h"
  #include "hle/controller_status_contract.h"
++#include "hle/lifeking_camera.h"
++#include "hle/lifeking_menu_mouse.h"
  #include "input_bindings.h"
  #include "motion_trick.h"
 +#include "guest_abi/guest_region.h"
  
  #include <algorithm>
  #include <atomic>
-@@ -70,6 +71,43 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
+ #include <cstdio>
+ #include <cstdint>
+ #include <cstdlib>
++#include <cmath>
+ #include <cstring>
+ 
+ #include <SDL3/SDL_gamepad.h>
++#include <SDL3/SDL_keyboard.h>
++#include <SDL3/SDL_mouse.h>
++
++#include <chrono>
+ #include <dolphin/pad.h>
+ 
+ namespace {
+@@ -70,6 +78,259 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
      }
  }
  
@@ -10554,13 +10648,21 @@ index c0c6b67..085ceb2 100644
 +// position): right -> A (confirm), bottom -> B (cancel), left -> Y (Chime), top -> X (top view). And the game
 +// moves the view the other way from the C-stick (pushed left it turns right, pushed up it goes
 +// down), so both of its axes are turned around. The game itself is left as it is.
-+void ApplyLifeKingLayout(PADStatus* statuses) {
++bool IsLifeKing() {
 +    const char* id = GuestRegion::CurrentFacts().gameId;
-+    if (!GuestRegion::IsForeignGame() || id == nullptr || std::strcmp(id, "WFCPGD") != 0) {
++    return GuestRegion::IsForeignGame() && id != nullptr && std::strcmp(id, "WFCPGD") == 0;
++}
++
++bool g_viewHeld = false;     // the controller's View / Create (Back) button, port 0
++bool g_viewTaken = false;    // and it asked for the Options: it is not Z until let go
++
++void ApplyLifeKingLayout(PADStatus* statuses) {
++    if (!IsLifeKing()) {
 +        return;
 +    }
 +    constexpr u16 kFace = PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_Y;
-+    const bool blocked = InputBindings::InputBlocked();
++    // While controller detection holds SDL's joystick lock, the face buttons stay as the bindings read them.
++    const bool blocked = InputBindings::InputBlocked() || !PADSDLReady();
 +    for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
 +        PADStatus& status = statuses[port];
 +        if (status.err != PAD_ERR_NONE) {
@@ -10572,6 +10674,22 @@ index c0c6b67..085ceb2 100644
 +        SDL_Gamepad* gamepad = index < 0 ? nullptr : PADGetSDLGamepadForIndex(static_cast<u32>(index));
 +        if (gamepad == nullptr || blocked) {
 +            continue;
++        }
++        // View (Xbox) / Create (DualSense), SDL's Back: the game's Options menu while the king walks,
++        // instead of its usual Z (the camera reset).
++        if (port == 0) {
++            const bool view = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK);
++            if (view && !g_viewHeld && LifeKing_Walking() && !LifeKing_GameMenuOpen()) {
++                LifeKing_RequestOptions();
++                g_viewTaken = true;
++            }
++            if (!view) {
++                g_viewTaken = false;
++            }
++            g_viewHeld = view;
++            if (g_viewTaken) {
++                status.button = static_cast<u16>(status.button & ~PAD_TRIGGER_Z);
++            }
 +        }
 +        u16 face = 0;
 +        if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST)) face |= PAD_BUTTON_A;
@@ -10586,14 +10704,222 @@ index c0c6b67..085ceb2 100644
 +    }
 +}
 +
++// LifeKing on the keyboard and mouse, always on next to the controller (both work at once, so the
++// player can switch at any moment). Keys go by position (SDL scancodes): the names below are the
++// AZERTY keys (QWERTY in brackets). Everything lands on port 0, which then reports a pad even with no
++// controller.
++//   left stick: Z Q S D (W A S D)        D-pad: arrows        C-stick (camera): J/L turn, I/K up/down
++//   A (confirm): Space, Enter, E, left click (on a list of options, only on an option)
++//   B (cancel / back): Backspace, Esc, right click
++//   Start (skip a scene, the name keyboard's OK, skip the credits): A (Q); Esc during a skippable scene
++//   Y (Chime): C          X (top view): Tab          Z: Left Shift          L: 1   R: 2 (top row)
++//   camera with the mouse: hold the right button and move (Original camera; Modern turns with the
++//   mouse itself). A right click that does not move is B; held 0.5 s in a scene the game lets the
++//   player skip, it is Start (the game's "skip?" box).
++// The game's Start (GC) only skips: it opens the "skip this scene?" window during a scene that can be
++// skipped, jumps to OK on the name keyboards and skips the credits; nothing else reads it.
++struct KeyButton {
++    SDL_Scancode key;
++    u16 button;
++};
++constexpr KeyButton kLifeKingKeys[] = {
++    {SDL_SCANCODE_SPACE, PAD_BUTTON_A},     {SDL_SCANCODE_RETURN, PAD_BUTTON_A},
++    {SDL_SCANCODE_KP_ENTER, PAD_BUTTON_A},  {SDL_SCANCODE_E, PAD_BUTTON_A},
++    {SDL_SCANCODE_BACKSPACE, PAD_BUTTON_B}, {SDL_SCANCODE_Q, PAD_BUTTON_START},
++    {SDL_SCANCODE_C, PAD_BUTTON_Y},         {SDL_SCANCODE_TAB, PAD_BUTTON_X},
++    {SDL_SCANCODE_LSHIFT, PAD_TRIGGER_Z},   {SDL_SCANCODE_1, PAD_TRIGGER_L},
++    {SDL_SCANCODE_2, PAD_TRIGGER_R},        {SDL_SCANCODE_UP, PAD_BUTTON_UP},
++    {SDL_SCANCODE_DOWN, PAD_BUTTON_DOWN},   {SDL_SCANCODE_LEFT, PAD_BUTTON_LEFT},
++    {SDL_SCANCODE_RIGHT, PAD_BUTTON_RIGHT},
++};
++// Pixels the mouse moves in one game frame for a full push of the C-stick.
++constexpr float kMousePixelsForFullTurn = 12.0f;
++// Movement (pixels) after which a held right button turns the camera instead of being B.
++constexpr float kMouseDragStart = 6.0f;
++// Game frames a short right click holds B, so the game sees the press.
++constexpr int kClickFrames = 3;
++// Frames a left click held off a list of options may still become A once the menu scripts see the
++// mouse on an option (the scripts answer a frame after the press).
++constexpr int kLateClickFrames = 3;
++
++struct LifeKingMouse {
++    bool havePosition = false;
++    float lastX = 0.0f;
++    float lastY = 0.0f;
++    bool rightDown = false;
++    bool dragging = false;
++    float pressX = 0.0f;
++    float pressY = 0.0f;
++    int bFrames = 0;
++    int leftFrames = 0;      // frames the left button has been down
++    bool leftIsA = false;    // this press reached the game as A
++    std::chrono::steady_clock::time_point rightPressed{};
++    bool rightSkip = false;  // this right press, held in a skippable scene, asked to skip (no B, no turn)
++    int startFrames = 0;     // Start being pressed for it
++};
++// Right button held this long in a scene the game lets the player skip: Start (its "skip?" box).
++constexpr auto kSkipHold = std::chrono::milliseconds(500);
++LifeKingMouse g_lifeKingMouse;
++// Esc pressed while F10 or a prompt had the keys (it closed them): not the game's until let go.
++bool g_escapeSwallowed = false;
++bool g_escapeHeld = false;   // Esc was already down last frame
++
++s8 ClampStick(float value) {
++    return static_cast<s8>(std::clamp(static_cast<int>(std::lround(value)), -127, 127));
++}
++
++void ApplyLifeKingKeyboardMouse(PADStatus* statuses) {
++    if (!IsLifeKing()) {
++        return;
++    }
++    PADStatus& status = statuses[0];
++    // The keyboard is a pad on port 0 even with no controller plugged in.
++    if (status.err != PAD_ERR_NONE) {
++        status = PADStatus{};
++        status.err = PAD_ERR_NONE;
++    }
++    LifeKingMouse& mouse = g_lifeKingMouse;
++    SDL_Window* keyboardWindow = SDL_GetKeyboardFocus();
++    int keyCount = 0;
++    const bool* keys = SDL_GetKeyboardState(&keyCount);
++    const auto held = [&](SDL_Scancode key) { return keys != nullptr && key < keyCount && keys[key]; };
++    if (InputBindings::InputBlocked() || keyboardWindow == nullptr) {
++        mouse = LifeKingMouse{};
++        g_escapeSwallowed = held(SDL_SCANCODE_ESCAPE);
++        return;
++    }
++
++    u16 buttons = 0;
++    for (const auto& [key, button] : kLifeKingKeys) {
++        if (held(key)) {
++            buttons |= button;
++        }
++    }
++    // Esc opens the game's Options menu while the king walks (no menu, no scene), is Start during a
++    // scene the game lets the player skip, and the game's Back (B) everywhere else (no window to quit
++    // the game any more: the title menu's Quit and the window's close button do that).
++    if (!held(SDL_SCANCODE_ESCAPE)) {
++        g_escapeSwallowed = false;
++        g_escapeHeld = false;
++    } else if (!g_escapeSwallowed) {
++        if (!g_escapeHeld && LifeKing_Walking() && !LifeKing_GameMenuOpen()) {
++            LifeKing_RequestOptions();
++            g_escapeSwallowed = true;
++        } else {
++            buttons |= LifeKing_InSkippableScene() ? PAD_BUTTON_START : PAD_BUTTON_B;
++        }
++        g_escapeHeld = true;
++    }
++    // Sticks in pad terms: +X right, +Y up.
++    float stickX = (held(SDL_SCANCODE_D) ? 1.0f : 0.0f) - (held(SDL_SCANCODE_A) ? 1.0f : 0.0f);
++    float stickY = (held(SDL_SCANCODE_W) ? 1.0f : 0.0f) - (held(SDL_SCANCODE_S) ? 1.0f : 0.0f);
++    float cameraX = (held(SDL_SCANCODE_L) ? 1.0f : 0.0f) - (held(SDL_SCANCODE_J) ? 1.0f : 0.0f);
++    float cameraY = (held(SDL_SCANCODE_I) ? 1.0f : 0.0f) - (held(SDL_SCANCODE_K) ? 1.0f : 0.0f);
++    if (stickX != 0.0f && stickY != 0.0f) {
++        stickX *= 0.7071f;
++        stickY *= 0.7071f;
++    }
++
++    float x = 0.0f;
++    float y = 0.0f;
++    const SDL_MouseButtonFlags mouseButtons = SDL_GetMouseState(&x, &y);
++    if (SDL_GetMouseFocus() == keyboardWindow) {
++        // Left click is A; on a list of options only on an option (lifeking_menu_mouse.cpp), so a
++        // click beside the options does not confirm the selected one. The menu scripts see the mouse
++        // a frame after the press, so a press held off for a few frames may still become A.
++        if ((mouseButtons & SDL_BUTTON_LMASK) != 0) {
++            ++mouse.leftFrames;
++            if (!mouse.leftIsA && mouse.leftFrames <= kLateClickFrames && !LifeKing_MenuClickBlocked()) {
++                mouse.leftIsA = true;
++            }
++            if (mouse.leftIsA) {
++                buttons |= PAD_BUTTON_A;
++            }
++        } else {
++            mouse.leftFrames = 0;
++            mouse.leftIsA = false;
++        }
++        const bool rightDown = (mouseButtons & SDL_BUTTON_RMASK) != 0;
++        if (rightDown && !mouse.rightDown) {
++            mouse.dragging = false;
++            mouse.rightSkip = false;
++            mouse.rightPressed = std::chrono::steady_clock::now();
++            mouse.pressX = x;
++            mouse.pressY = y;
++        } else if (rightDown && !mouse.rightSkip && LifeKing_InSkippableScene() &&
++                   std::chrono::steady_clock::now() - mouse.rightPressed >= kSkipHold) {
++            mouse.rightSkip = true;
++            mouse.startFrames = kClickFrames;
++        } else if (rightDown && !mouse.dragging &&
++                   std::hypot(x - mouse.pressX, y - mouse.pressY) >= kMouseDragStart) {
++            mouse.dragging = true;
++        } else if (!rightDown && mouse.rightDown && !mouse.dragging && !mouse.rightSkip) {
++            mouse.bFrames = kClickFrames;
++        }
++        // The Modern camera turns with the mouse itself while the window holds it (lifeking_camera).
++        if (rightDown && mouse.dragging && !mouse.rightSkip && mouse.havePosition && !LifeKing_CameraHoldsMouse()) {
++            const float pixels = kMousePixelsForFullTurn / LifeKing_HLE_MouseSensitivity();
++            cameraX += (x - mouse.lastX) / pixels;
++            cameraY -= (y - mouse.lastY) / pixels;
++        }
++        mouse.rightDown = rightDown;
++        mouse.lastX = x;
++        mouse.lastY = y;
++        mouse.havePosition = true;
++    } else {
++        mouse.rightDown = false;
++        mouse.dragging = false;
++        mouse.havePosition = false;
++        mouse.leftFrames = 0;
++        mouse.leftIsA = false;
++    }
++    if (mouse.bFrames > 0) {
++        buttons |= PAD_BUTTON_B;
++        --mouse.bFrames;
++    }
++    if (mouse.startFrames > 0) {
++        buttons |= PAD_BUTTON_START;
++        --mouse.startFrames;
++    }
++
++    status.button |= buttons;
++    if ((buttons & PAD_TRIGGER_L) != 0) {
++        status.triggerLeft = 255;
++    }
++    if ((buttons & PAD_TRIGGER_R) != 0) {
++        status.triggerRight = 255;
++    }
++    status.stickX = ClampStick(status.stickX + stickX * 127.0f);
++    status.stickY = ClampStick(status.stickY + stickY * 127.0f);
++    // ApplyLifeKingLayout already turned the C-stick around for the game; do the same here.
++    status.substickX = ClampStick(status.substickX - cameraX * 127.0f);
++    status.substickY = ClampStick(status.substickY - cameraY * 127.0f);
++}
++
  void WritePadStatus(uint32_t base, const PADStatus& status) {
      const auto guestStatus = PadStatusContract::Encode({
          status.button,
-@@ -118,6 +156,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
-     FillTriggersHeldByButtons(statuses);
-     InputBindings::Apply(statuses);
-     MotionTrick::Apply(statuses);
+@@ -115,9 +376,20 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
+     PADStatus statuses[PAD_CHANMAX]{};
+     uint32_t rumbleMask = PADRead(statuses);
+ 
+-    FillTriggersHeldByButtons(statuses);
+-    InputBindings::Apply(statuses);
+-    MotionTrick::Apply(statuses);
++    // While controller detection holds SDL's joystick lock (a pad being plugged in), these would wait
++    // on it: skip them for those frames, the game keeps running.
++    if (PADSDLReady()) {
++        FillTriggersHeldByButtons(statuses);
++        InputBindings::Apply(statuses);
++        MotionTrick::Apply(statuses);
++    }
 +    ApplyLifeKingLayout(statuses);
++    ApplyLifeKingKeyboardMouse(statuses);
++    // The Modern camera (lifeking_camera.cpp) reads port 0's camera controls and, while it holds the
++    // view, takes them away from the game. Nothing in Original.
++    if (IsLifeKing()) {
++        LifeKing_CameraFilterPad(statuses);
++    }
  
      try {
          for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
@@ -11139,15 +11465,1033 @@ index 0000000..3840c1e
 +bool TakeMenuRequest();
 +
 +} // namespace TouchControls
+diff --git a/runtime/src/hle/lifeking_camera.cpp b/runtime/src/hle/lifeking_camera.cpp
+new file mode 100644
+index 0000000..993834b
+--- /dev/null
++++ b/runtime/src/hle/lifeking_camera.cpp
+@@ -0,0 +1,443 @@
++// My Life as a King (WFCPGD): the camera setting, Original or Modern (F10 > Controls "Camera", the
++// game's Options menu, [camera] mode in Config.toml).
++//
++//   Original  the game's own camera, untouched.
++//   Modern    in play only, the camera turns freely around the king with the right stick (or the
++//             keyboard camera keys, which reach the game as the C-stick) or the mouse itself (the
++//             window holds it while Modern has the view, no button needed), tilts from 70 degrees
++//             down to 72 up (near the ground it comes in towards the king to keep looking up), zooms with the mouse wheel or L2 (out) / R2 (in), and stays in front of walls and
++//             above the ground. R3 or a middle click puts it back behind the king (the game's own
++//             reset, as L does). In scenes, menus and building views the game's camera is left alone.
++//
++// The game's cameras (found 2026-12-03). The world engine (the script's ::worldEngine, `we` here)
++// keeps a camera manager at we + 0xA80: 32 cameras of 0x22C bytes from manager + 4, the current one
++// numbered at we + 0x5004 (ScnRoot::SetCurrentCamera gets it, 0x80038C5C). Script ids: 1 MAIN (the
++// walking camera), 2 CONSTRUCTION, 7 EVENT (scenes)... A camera C:
++//   +0x04  mode: 0 OLD, 1 FREE, 2 EVENT, 3 FOLLOW (the script's CCAMERAMODE_* constants)
++//   +0x08  in use (the update skips it at 0)
++//   +0x0C  nw4r::g3d::Camera, a pointer to its CameraData: +0x70 flags (bit 0x8: matrix up to date),
++//          +0x74 position, +0x8C target
++//   +0x10  "turning": set by the game's camera reset (resetCamera 0x8003B044 -> 0x8003F404, which
++//          turns the camera behind the king over a few frames) and cleared when it is done
++//   +0x14  the point it follows (the king's position, script moveCameraFollow every frame)
++//   +0x54  copy of the position, where the next frame's follow starts from
++//   +0x70  distance, +0x78 height above the followed point, +0x98 target height above it
++//   +0x15C turn this frame (changeCameraSwingAngle, the C-stick in the original game)
++// All 32 are updated by 0x80040EB8 (manager, we) -> 0x8003DAA4 per camera, once per frame; mode 3 is a
++// lazy follow: it keeps the direction from the followed point to where the camera was. So the Modern
++// camera only has to write where the camera is after that update (the position, the target, the +0x54
++// copy, and the frustum corners 0x8003F184 works out from them), and the game's own follow goes on
++// from there when Modern lets go (scenes, Original again): no jump.
++//
++// Walls: the script native checkCameraCollisionToTarget (0x80036858: we, f1-f3 from, f4-f6 to; f1 back,
++// the free distance from `from`, a 0.4 sphere against the camera collision, flag 4). Ground: the
++// native checkCollisionHeight (0x800367A0: we, f1 x, f2 top, f3 z, f4 how far down; f1 back, the
++// height of the ground, below -1000 when there is none).
++//
++// Modern holds the view while: the current camera is 1 (MAIN), in mode 3, in use, and not turning
++// (a reset in progress). Scenes use camera 7 and the building views camera 2, so they never qualify.
++// When Modern takes the view again (after a scene, a reset, a teleport) it starts from where the
++// game's camera is, keeping its own distance (the zoom).
++
++#include "hle/lifeking_camera.h"
++#include "hle/lifeking_menu_mouse.h"
++
++#include "hle_stubs.h"
++#include "memory.h"
++#include "input_bindings.h"
++
++#include "guest_abi/cpu_context.h"
++#include "guest_function_imports.h"
++#include "runtime_log.h"
++
++#include <SDL3/SDL_events.h>
++#include <SDL3/SDL_gamepad.h>
++#include <SDL3/SDL_keyboard.h>
++#include <SDL3/SDL_mouse.h>
++
++#include <algorithm>
++#include <atomic>
++#include <initializer_list>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++
++namespace LifeKingCamera {
++namespace {
++
++constexpr uint32_t kUpdateCameras = 0x80040EB8u;
++constexpr uint32_t kCameraCollision = 0x80036858u;
++constexpr uint32_t kGroundHeight = 0x800367A0u;
++constexpr uint32_t kUpdateFrustumCorners = 0x8003F184u;
++
++constexpr uint32_t kCurrentCamera = 0x5004u;  // from we
++constexpr uint32_t kCameraSize = 0x22Cu;
++constexpr uint32_t kMainCamera = 1;
++constexpr uint32_t kFollowMode = 3;
++
++constexpr float kPi = 3.14159265f;
++constexpr float kTurnSpeed = 2.6f;          // radians a second, stick all the way
++constexpr float kTiltSpeed = 1.6f;
++constexpr float kLowestPitch = -1.25f;      // well below the king, looking up at the sky (-72 degrees)
++constexpr float kHighestPitch = 1.22f;      // 70 degrees, looking down
++constexpr float kDeadZone = 0.12f;
++constexpr float kNearest = 2.5f;            // zoom range, from the point looked at
++constexpr float kFarthest = 18.0f;
++constexpr float kWheelStep = 0.88f;         // distance factor for one wheel notch towards the screen
++constexpr float kTriggerZoom = 1.3f;        // e-folds a second, trigger all the way
++constexpr float kWallFraction = 0.96f;      // the game's own: 0.96 of the free distance
++constexpr float kClosestToWall = 0.6f;
++constexpr float kZoomEase = 12.0f;          // 1/s, how fast the distance eases to the zoom asked for
++constexpr float kBackOut = 6.0f;            // units a second the camera goes back out once free
++constexpr float kAboveGround = 0.35f;
++constexpr float kClosestToGround = 0.5f;    // looking up, the camera comes in at most this close
++constexpr float kMouseTurn = 0.0035f;       // radians per mouse pixel, the mouse held by the window
++constexpr auto kKeepMouse = std::chrono::milliseconds(600);  // a short let-go (a reset) keeps the mouse
++constexpr float kFollow = 14.0f;            // how fast the point looked at follows the king (1/s)
++constexpr float kTeleport = 4.0f;           // a jump larger than this starts again from the game's view
++
++struct Vec {
++    float x = 0, y = 0, z = 0;
++};
++Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
++Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
++Vec operator*(Vec a, float s) { return {a.x * s, a.y * s, a.z * s}; }
++float Length(Vec a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
++
++Vec ReadVec(uint32_t address) {
++    return {Memory::ReadFloat32(address), Memory::ReadFloat32(address + 4u), Memory::ReadFloat32(address + 8u)};
++}
++void WriteVec(uint32_t address, Vec v) {
++    Memory::WriteFloat32(address, v.x);
++    Memory::WriteFloat32(address + 4u, v.y);
++    Memory::WriteFloat32(address + 8u, v.z);
++}
++bool Finite(Vec v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
++bool IsGuestPointer(uint32_t address) {
++    return (address >= 0x80000000u && address < 0x81800000u) || (address >= 0x90000000u && address < 0x94000000u);
++}
++
++std::atomic<int> g_mode{0};
++
++// Input, from PADRead (game thread) and the mouse wheel (SDL's event thread).
++std::atomic<int> g_wheelMilli{0};   // wheel notches x 1000 since the camera last looked, + towards the screen
++bool g_watchInstalled = false;     // overlay thread only (LifeKing_CameraUpdateMouse)
++float g_stickX = 0, g_stickY = 0;   // C-stick as the game would get it, -1..1
++float g_zoomIn = 0, g_zoomOut = 0;  // R and L analog, 0..1
++bool g_resetHeld = false;           // R3 or middle click, last frame
++std::atomic<int> g_mouseX{0}, g_mouseY{0};  // mouse motion x 100 while the window holds the mouse
++std::atomic<float> g_mouseSensitivity{1.0f};  // the setting, 1 the default
++std::atomic<bool> g_mouseHeld{false};       // the window holds the mouse (relative mode) for Modern
++std::atomic<int64_t> g_lastHoldTicks{0};    // steady_clock ticks when Modern last held the view
++SDL_Window* g_relativeWindow = nullptr;     // overlay thread only
++int g_injectReset = 0;              // frames left to hand the game an L press (its camera reset)
++
++// The Modern camera (game thread).
++bool g_holding = false;             // Modern wrote the view last frame
++std::atomic<float> g_cullPullBack{0.0f};  // and its tip moved back this far (see the .h)
++std::atomic<float> g_wedgeScale{1.0f};  // the game's object wedge opened this much more (see the .h)
++float g_zoomGoal = 7.0f;            // the distance the wheel and triggers ask for; g_distance eases to it
++bool g_resync = true;               // start again from the game's camera
++bool g_haveDistance = false;
++float g_yaw = 0, g_pitch = 0, g_distance = 7.0f, g_wallDistance = 7.0f;
++Vec g_pivot;
++std::chrono::steady_clock::time_point g_lastUpdate;
++const char* g_lastState = "";
++
++void LogState(const char* state) {
++    if (state != g_lastState) {
++        g_lastState = state;
++        RT_LOGF("lifeking", "camera: %s\n", state);
++    }
++}
++
++bool SDLCALL WheelWatch(void*, SDL_Event* event) {
++    // With a game menu open the wheel goes up and down its list instead (lifeking_menu_mouse.cpp).
++    if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.which != SDL_TOUCH_MOUSEID &&
++        g_mode.load(std::memory_order_relaxed) == 1 && !InputBindings::InputBlocked() &&
++        !LifeKing_GameMenuOpen()) {
++        const float flip = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
++        g_wheelMilli.fetch_add(static_cast<int>(std::lround(event->wheel.y * flip * 1000.0f)),
++                               std::memory_order_relaxed);
++    }
++    if (event->type == SDL_EVENT_MOUSE_MOTION && event->motion.which != SDL_TOUCH_MOUSEID &&
++        g_mouseHeld.load(std::memory_order_relaxed)) {
++        g_mouseX.fetch_add(static_cast<int>(std::lround(event->motion.xrel * 100.0f)), std::memory_order_relaxed);
++        g_mouseY.fetch_add(static_cast<int>(std::lround(event->motion.yrel * 100.0f)), std::memory_order_relaxed);
++    }
++    return true;
++}
++
++float DeadZone(float v) {
++    const float a = std::fabs(v);
++    if (a <= kDeadZone) return 0.0f;
++    return std::copysign(std::min((a - kDeadZone) / (1.0f - kDeadZone), 1.0f), v);
++}
++
++// Runs a game function on the guest stack of the current call; ctx comes back as it was.
++float CallFloat(CpuContext* ctx, uint32_t address, uint32_t r3, std::initializer_list<float> args) {
++    const CpuContext saved = *ctx;
++    ctx->gpr[3] = r3;
++    int i = 1;
++    for (float a : args) ctx->fpr[i++].d = a;
++    GuestFunctions::BaseTranslation(address)(ctx);
++    const float result = static_cast<float>(ctx->fpr[1].d);
++    *ctx = saved;
++    return result;
++}
++
++void CallVoid(CpuContext* ctx, uint32_t address, uint32_t r3) {
++    const CpuContext saved = *ctx;
++    ctx->gpr[3] = r3;
++    GuestFunctions::BaseTranslation(address)(ctx);
++    *ctx = saved;
++}
++
++void LetGo() {
++    g_holding = false;
++    g_wedgeScale.store(1.0f, std::memory_order_relaxed);
++    g_cullPullBack.store(0.0f, std::memory_order_relaxed);
++    g_resync = true;
++}
++
++void Update(CpuContext* ctx, uint32_t manager, uint32_t we) {
++    const auto now = std::chrono::steady_clock::now();
++    float dt = std::chrono::duration<float>(now - g_lastUpdate).count();
++    g_lastUpdate = now;
++    dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
++    const float wheel = static_cast<float>(g_wheelMilli.exchange(0, std::memory_order_relaxed)) / 1000.0f;
++    const float mouseX = static_cast<float>(g_mouseX.exchange(0, std::memory_order_relaxed)) / 100.0f;
++    const float mouseY = static_cast<float>(g_mouseY.exchange(0, std::memory_order_relaxed)) / 100.0f;
++
++    if (!IsGuestPointer(we) || Memory::Read32(we + kCurrentCamera) != kMainCamera) {
++        LogState("the game's camera (scene, menu or building view)");
++        LetGo();
++        return;
++    }
++    const uint32_t camera = manager + 4u + kMainCamera * kCameraSize;
++    const uint32_t data = Memory::Read32(camera + 0x0Cu);
++    if (Memory::Read8(camera + 0x08u) == 0 || Memory::Read32(camera + 0x04u) != kFollowMode || !IsGuestPointer(data)) {
++        LogState("the game's camera (main camera not following the king)");
++        LetGo();
++        return;
++    }
++    if (Memory::Read8(camera + 0x10u) != 0) {
++        LogState("the game's camera (turning behind the king)");
++        LetGo();
++        return;
++    }
++
++    const Vec follow = ReadVec(camera + 0x14u);
++    const Vec target = follow + Vec{0.0f, Memory::ReadFloat32(camera + 0x98u), 0.0f};
++    const Vec gamePosition = ReadVec(data + 0x74u);
++    if (!Finite(target) || !Finite(gamePosition)) {
++        LetGo();
++        return;
++    }
++    if (!g_resync && Length(target - g_pivot) > kTeleport) g_resync = true;
++    if (g_resync) {
++        const Vec d = gamePosition - target;
++        const float flat = std::sqrt(d.x * d.x + d.z * d.z);
++        const float length = Length(d);
++        if (length < 1e-3f) {
++            LetGo();
++            return;
++        }
++        g_yaw = std::atan2(d.x, d.z);
++        g_pitch = std::clamp(std::atan2(d.y, flat), kLowestPitch, kHighestPitch);
++        if (!g_haveDistance) {
++            g_distance = std::clamp(length, kNearest, kFarthest);
++            g_zoomGoal = g_distance;
++            g_haveDistance = true;
++        }
++        g_wallDistance = std::min(length, g_distance);
++        g_pivot = target;
++        g_resync = false;
++        RT_LOGF("lifeking", "camera: modern takes the view (yaw %.0f, pitch %.0f degrees, distance %.1f)\n",
++                g_yaw * 180.0f / kPi, g_pitch * 180.0f / kPi, g_distance);
++    }
++    LogState("modern");
++
++    // Controls. The C-stick is the game's (the port turns both axes around, so pushed right it is
++    // negative, pushed up negative): right turns the view right, up looks up, as in the original.
++    g_yaw += kTurnSpeed * DeadZone(g_stickX) * dt;
++    g_pitch = std::clamp(g_pitch + kTiltSpeed * DeadZone(g_stickY) * dt, kLowestPitch, kHighestPitch);
++    // The mouse, held by the window: right turns the view right, up looks up, with no top speed.
++    const float turn = kMouseTurn * g_mouseSensitivity.load(std::memory_order_relaxed);
++    g_yaw -= turn * mouseX;
++    g_pitch = std::clamp(g_pitch + turn * mouseY, kLowestPitch, kHighestPitch);
++    if (g_yaw > kPi) g_yaw -= 2.0f * kPi;
++    if (g_yaw < -kPi) g_yaw += 2.0f * kPi;
++    // The zoom eases to where the wheel and triggers ask, the same both ways (a notch in used to jump
++    // there at once, a notch out eased by the walls' back-out: zooming in stuttered).
++    float zoom = std::pow(kWheelStep, wheel);
++    zoom *= std::exp((g_zoomOut - g_zoomIn) * kTriggerZoom * dt);
++    g_zoomGoal = std::clamp(g_zoomGoal * zoom, kNearest, kFarthest);
++    g_distance = g_zoomGoal + (g_distance - g_zoomGoal) * std::exp(-kZoomEase * dt);
++
++    // The point looked at follows the king closely, without his small jolts.
++    g_pivot = g_pivot + (target - g_pivot) * (1.0f - std::exp(-kFollow * dt));
++
++    const Vec dir{std::cos(g_pitch) * std::sin(g_yaw), std::sin(g_pitch), std::cos(g_pitch) * std::cos(g_yaw)};
++    const Vec wanted = g_pivot + dir * g_distance;
++    float reach = g_distance;
++    const float free = CallFloat(ctx, kCameraCollision, we, {g_pivot.x, g_pivot.y, g_pivot.z, wanted.x, wanted.y, wanted.z});
++    if (std::isfinite(free) && free < g_distance - 1e-3f) {
++        reach = std::max(free * kWallFraction, kClosestToWall);
++    }
++    if (reach < g_wallDistance) {
++        g_wallDistance = reach;
++    } else {
++        g_wallDistance = std::min(reach, g_wallDistance + kBackOut * dt);
++    }
++    float along = g_wallDistance;
++    Vec position = g_pivot + dir * along;
++
++    // Never under the ground: its height under the camera, looked for from the point looked at down.
++    // Looking up, the camera comes in along its line towards the king instead of rising, so it keeps
++    // looking up (at the sky, or something tall behind him); a few tries, as the ground under it moves.
++    for (int attempt = 0; attempt < 4; ++attempt) {
++        const float top = g_pivot.y;
++        const float depth = std::max(top - position.y, 0.0f) + 4.0f;
++        const float ground = CallFloat(ctx, kGroundHeight, we, {position.x, top, position.z, depth});
++        if (!std::isfinite(ground) || ground <= -1000.0f || ground > top || position.y >= ground + kAboveGround) {
++            break;
++        }
++        const float closer = dir.y < -0.05f ? (g_pivot.y - (ground + kAboveGround)) / -dir.y : along;
++        if (attempt == 3 || closer >= along - 1e-3f || closer < kClosestToGround) {
++            position.y = ground + kAboveGround;
++            break;
++        }
++        along = closer;
++        position = g_pivot + dir * along;
++    }
++
++    WriteVec(data + 0x74u, position);
++    WriteVec(data + 0x8Cu, g_pivot);
++    Memory::Write32(data + 0x70u, Memory::Read32(data + 0x70u) & ~0x8u);
++    WriteVec(camera + 0x54u, position);
++    CallVoid(ctx, kUpdateFrustumCorners, camera);
++    g_holding = true;
++    // The game's flat object wedge (lifeking_natives.cpp) misses what is beside the king under a camera
++    // that looks down from far: opened by more the more it looks down and the farther it is.
++    const float down = std::max(std::sin(g_pitch), 0.0f);
++    g_wedgeScale.store(2.0f + 8.0f * down * std::max(along / 7.0f, 1.0f), std::memory_order_relaxed);
++    // Its tip is the camera's spot: looking down, the ground at the bottom of the picture is behind it
++    // (under the camera), so the tip goes back too, by more the farther and steeper the view.
++    g_cullPullBack.store(along * (0.5f + 1.5f * down), std::memory_order_relaxed);
++    g_lastHoldTicks.store(now.time_since_epoch().count(), std::memory_order_relaxed);
++}
++
++} // namespace
++} // namespace LifeKingCamera
++
++namespace LC = LifeKingCamera;
++
++void LifeKing_HLE_SetCameraMode(int mode) {
++    const int value = mode == 1 ? 1 : 0;
++    if (LC::g_mode.exchange(value, std::memory_order_relaxed) != value) {
++        RT_LOGF("lifeking", "camera mode: %s\n", value == 1 ? "modern" : "original");
++    }
++}
++
++int LifeKing_HLE_CameraMode() { return LC::g_mode.load(std::memory_order_relaxed); }
++
++void LifeKing_HLE_SetMouseSensitivity(float sensitivity) {
++    if (std::isfinite(sensitivity)) LC::g_mouseSensitivity.store(std::clamp(sensitivity, 0.1f, 5.0f), std::memory_order_relaxed);
++}
++
++float LifeKing_CameraCullPullBack() { return LC::g_cullPullBack.load(std::memory_order_relaxed); }
++
++float LifeKing_CameraWedgeScale() { return LC::g_wedgeScale.load(std::memory_order_relaxed); }
++
++float LifeKing_HLE_MouseSensitivity() { return LC::g_mouseSensitivity.load(std::memory_order_relaxed); }
++
++bool LifeKing_CameraHoldsMouse() { return LC::g_mouseHeld.load(std::memory_order_relaxed); }
++
++void LifeKing_CameraUpdateMouse() {
++    // The window holds the mouse (hidden, relative) while Modern holds the view, the window has the
++    // focus and nothing is over the game (F10, a prompt, a game menu or dialog: the mouse is then the
++    // pointer that picks its options). Asked again every frame, so coming back to the window
++    // (Alt+Tab, a click) takes the mouse again without holding a button.
++    if (!LC::g_watchInstalled) LC::g_watchInstalled = SDL_AddEventWatch(LC::WheelWatch, nullptr);
++    SDL_Window* focus = SDL_GetKeyboardFocus();
++    const auto since = std::chrono::steady_clock::now().time_since_epoch() -
++                       std::chrono::steady_clock::duration(LC::g_lastHoldTicks.load(std::memory_order_relaxed));
++    const bool want = LC::g_mode.load(std::memory_order_relaxed) == 1 && focus != nullptr &&
++                      !InputBindings::InputBlocked() && !LifeKing_GameMenuOpen() && since < LC::kKeepMouse;
++    SDL_Window* window = want ? focus : nullptr;
++    if (window == LC::g_relativeWindow) return;
++    if (LC::g_relativeWindow != nullptr) SDL_SetWindowRelativeMouseMode(LC::g_relativeWindow, false);
++    if (window != nullptr && !SDL_SetWindowRelativeMouseMode(window, true)) window = nullptr;
++    LC::g_relativeWindow = window;
++    LC::g_mouseX.store(0, std::memory_order_relaxed);
++    LC::g_mouseY.store(0, std::memory_order_relaxed);
++    LC::g_mouseHeld.store(window != nullptr, std::memory_order_relaxed);
++    RT_LOGF("lifeking", "camera: mouse %s\n", window != nullptr ? "held by the window" : "free");
++}
++
++void LifeKing_CameraFilterPad(PADStatus* statuses) {
++    if (LC::g_mode.load(std::memory_order_relaxed) != 1) {
++        LC::g_injectReset = 0;
++        return;
++    }
++    PADStatus& status = statuses[0];
++    if (status.err != PAD_ERR_NONE) {
++        LC::g_stickX = LC::g_stickY = LC::g_zoomIn = LC::g_zoomOut = 0.0f;
++        return;
++    }
++    LC::g_stickX = static_cast<float>(status.substickX) / 127.0f;
++    LC::g_stickY = static_cast<float>(status.substickY) / 127.0f;
++    LC::g_zoomOut = static_cast<float>(status.triggerLeft) / 255.0f;
++    LC::g_zoomIn = static_cast<float>(status.triggerRight) / 255.0f;
++
++    // R3 on the controller of port 0, or a middle click: the game's own reset (L), a few frames.
++    bool reset = false;
++    if (!InputBindings::InputBlocked()) {
++        if (PADSDLReady()) {
++            const s32 index = PADGetIndexForPort(0);
++            SDL_Gamepad* gamepad = index < 0 ? nullptr : PADGetSDLGamepadForIndex(static_cast<u32>(index));
++            reset = gamepad != nullptr && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
++        }
++        SDL_Window* window = SDL_GetKeyboardFocus();
++        if (window != nullptr && SDL_GetMouseFocus() == window &&
++            (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_MMASK) != 0) {
++            reset = true;
++        }
++    }
++    if (reset && !LC::g_resetHeld && LC::g_holding) LC::g_injectReset = 3;
++    LC::g_resetHeld = reset;
++
++    if (LC::g_holding) {
++        // The game's own camera controls would act too: the C-stick turns and raises it, and L and R
++        // are its camera resets (game buttons CAMERA_RESET_HEIGHT 0x40 -> pad L1, CAMERA_RESET_DIRECTION
++        // 0x80 -> pad R1, tables at 0x8025F080.. 0x8025F1A0), so zooming would reset the camera.
++        status.substickX = 0;
++        status.substickY = 0;
++        status.triggerLeft = 0;
++        status.triggerRight = 0;
++        status.button &= static_cast<u16>(~(PAD_TRIGGER_L | PAD_TRIGGER_R));
++    }
++    if (LC::g_injectReset > 0) {
++        --LC::g_injectReset;
++        status.button |= PAD_TRIGGER_L;
++        status.triggerLeft = 255;
++    }
++}
++
++// The update of every camera, once a frame (r3 the camera manager, r4 the world engine).
++extern "C" void LifeKing_UpdateCameras(CpuContext* ctx) {
++    const uint32_t manager = ctx->gpr[3];
++    const uint32_t we = ctx->gpr[4];
++    GuestFunctions::BaseTranslation(LC::kUpdateCameras)(ctx);
++    if (LC::g_mode.load(std::memory_order_relaxed) != 1) {
++        if (LC::g_holding) LC::LogState("original");
++        LC::LetGo();
++        LC::g_haveDistance = false;
++        return;
++    }
++    const CpuContext after = *ctx;
++    LC::Update(ctx, manager, we);
++    *ctx = after;
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 80040EB8, LifeKing_UpdateCameras);
+diff --git a/runtime/src/hle/lifeking_camera.h b/runtime/src/hle/lifeking_camera.h
+new file mode 100644
+index 0000000..eb40940
+--- /dev/null
++++ b/runtime/src/hle/lifeking_camera.h
+@@ -0,0 +1,34 @@
++#pragma once
++// My Life as a King (WFCPGD): the camera setting (F10 > Controls "Camera", the game's Options menu,
++// [camera] mode in Config.toml). See lifeking_camera.cpp.
++
++#include <dolphin/pad.h>
++
++// 0: Original, the game's own camera. 1: Modern, a free camera around the king (only in play, never
++// in a scene). Live.
++void LifeKing_HLE_SetCameraMode(int mode);
++int LifeKing_HLE_CameraMode();
++
++// Called at the end of PAD__Read_HLE (hle/input/pad.cpp) with the statuses the game is about to get.
++// Reads port 0's camera controls (C-stick, analog L/R, the mouse wheel, R3 / middle click) for the
++// Modern camera; while the Modern camera holds the view it takes them away from the game, so the
++// game's own camera controls (turn, height, L = reset) do not act as well. Does nothing in Original.
++void LifeKing_CameraFilterPad(PADStatus* statuses);
++
++// Once a frame on the overlay's thread (settings_overlay Draw, which pumps SDL's events): in Modern,
++// while the camera holds the view and the window has the focus with nothing over the game, the
++// window holds the mouse (hidden, relative) and moving it turns the camera, no button needed.
++void LifeKing_CameraUpdateMouse();
++// The window holds the mouse for the Modern camera (the right-button drag then has nothing to do).
++bool LifeKing_CameraHoldsMouse();
++
++// The mouse's camera speed (F10 > Controls, the game's Options > Controls, [camera] mouse_sensitivity
++// in Config.toml), 1 the default: the Modern camera's mouse look and the Original right-button drag.
++void LifeKing_HLE_SetMouseSensitivity(float sensitivity);
++float LifeKing_HLE_MouseSensitivity();
++
++// While Modern holds the view: how much wider the game's own object culling wedge must be (1 when it
++// does not), so that what is beside the king stays drawn under a camera looking down from far.
++float LifeKing_CameraWedgeScale();
++// And how far back (away from the king, level) the wedge's tip goes, 0 when Modern does not hold the view.
++float LifeKing_CameraCullPullBack();
+diff --git a/runtime/src/hle/lifeking_menu_mouse.cpp b/runtime/src/hle/lifeking_menu_mouse.cpp
+new file mode 100644
+index 0000000..b45f703
+--- /dev/null
++++ b/runtime/src/hle/lifeking_menu_mouse.cpp
+@@ -0,0 +1,490 @@
++// My Life as a King (WFCPGD): the mouse in the game's own menus (Liara: hover an option to select it,
++// click to confirm it, the wheel to go up and down a list).
++//
++// The menus are Squirrel scripts (class Menu and its MenuManager, ProgramSystemComp.nut). Their option
++// lists are script MenuCursor objects whose items know their rectangle (getRect) in the space of a
++// menu object: a message box's own space for its lines (MenuSelectItemMessageBox), the parent's space
++// of a pane for a list of panes (MenuSelectItemPane). The data patch (port/lk-tools/menu_mouse.nut,
++// make_fps60_scripts.py) adds lkMenuMouse to MenuManager.updateAction: once a frame it asks the
++// runtime for the mouse, finds the item under it, and moves the menu's own selection there with the
++// menu's own Up/Down actions (so every menu reacts the way it does to the keys). The wheel is Up/Down.
++//
++// Scripts cannot call the runtime, so the questions go through two of the game's natives with object
++// ids that never exist (< -1), PlatformMenuManager::getObjectTransX / getObjectTransY (0x80098774,
++// 0x800987B4: r3 the manager, r4 the object id, f1 back):
++//   getObjectTransX(-2)                 the mouse this frame: bit 0 moved, bit 1 left button pressed,
++//                                       bit 2 over the picture, bits 3-8 wheel notches up, 9-14 down,
++//                                       bit 15 the player asked for the Options (Esc, View / Create)
++//   getObjectTransX/Y(-3)               the mouse's move since the last ask, in the picture's
++//                                       half widths / heights (y down)
++//   getObjectTransX/Y(-4 - 2 * id)      the mouse in the space of object id's pane
++//   getObjectTransX/Y(-5 - 2 * id)      the mouse in the space of that pane's parent
++//                                       (99999: the pane is not on screen; 88888: it is, but the
++//                                       mouse is not over the picture)
++//   getObjectTransX/Y(-500000000 - id)  the mouse in the box of object id's pane: 0..1 from its left
++//                                       edge to its right one (x), from its top to its bottom (y)
++//                                       (99999 / 88888 as above)
++//   getObjectTransY(-1000000000 - f)    the script's answer for this frame: bit 0 a menu is open,
++//                                       bit 1 a list of options is on screen, bit 2 the mouse is on
++//                                       the selected option, bit 3 a skippable scene is playing,
++//                                       bit 4 the script failed this frame, bit 5 the king walks
++//                                       under the player's control (ModeGameWalking)
++//
++// Objects: the manager's map (0x8009D318: r3 manager, r4 id -> object), an object's nw4r::lyt::Pane at
++// +0x68. Pane: +0x0C parent, +0x84 global matrix (3x4, view space), +0xBB flags (bit 0 visible). A pane
++// is on screen when it and all its parents are visible and its root was drawn in the last frames
++// (nw4r::lyt::Pane::Draw, see LifeKing_MenuMouseNoteDraw): a layout the scripts hid is not drawn.
++// The mouse comes from aurora as -1..1 over the presented picture (black bars left out), and the
++// picture is the root's view rectangle (DrawInfo +0x34: left, top, right, bottom, y up), whatever the
++// UI scale (its panes' matrices already hold it).
++#include "hle/lifeking_menu_mouse.h"
++#include "hle/lifeking_camera.h"
++
++#include "hle_stubs.h"
++#include "memory.h"
++#include "input_bindings.h"
++
++#include "guest_abi/cpu_context.h"
++#include "guest_function_imports.h"
++#include "runtime_log.h"
++
++#include <SDL3/SDL_events.h>
++#include <SDL3/SDL_keyboard.h>
++#include <SDL3/SDL_mouse.h>
++#include <dolphin/pad.h>
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <unordered_map>
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr uint32_t kGetObjectTransX = 0x80098774u;
++constexpr uint32_t kGetObjectTransY = 0x800987B4u;
++constexpr uint32_t kFindObject = 0x8009D318u;
++
++constexpr int32_t kStateQuery = -2;
++constexpr int32_t kDeltaQuery = -3;
++constexpr int32_t kFirstObjectQuery = -4;
++constexpr int32_t kBoxBase = -500000000;
++constexpr int32_t kReportBase = -1000000000;
++constexpr int32_t kReportFlagsMax = 1000;
++constexpr float kNotShown = 99999.0f;
++constexpr float kOutside = 88888.0f;
++constexpr auto kReportFresh = std::chrono::milliseconds(250);
++constexpr auto kRootFresh = std::chrono::milliseconds(200);
++constexpr float kMoveThreshold = 0.002f;  // of the picture's half width/height
++
++constexpr uint32_t kReportMenuOpen = 1u;
++constexpr uint32_t kReportList = 2u;
++constexpr uint32_t kReportOverItem = 4u;
++constexpr uint32_t kReportScene = 8u;
++constexpr uint32_t kReportError = 16u;
++constexpr uint32_t kReportWalking = 32u;
++
++// Wheel notches x 1000 since the scripts last asked (+ up, away from the player). SDL's event thread.
++std::atomic<int> g_wheelMilli{0};
++bool g_watchInstalled = false;  // overlay thread only
++
++// The top view's cursor (DeltaQuery): while the scripts keep asking, the window holds the mouse
++// (hidden, relative) so it never stops at the window's edge; its motion x 100 piles up here.
++std::atomic<int> g_relX{0}, g_relY{0};
++std::atomic<bool> g_topHeld{false};
++std::atomic<int64_t> g_deltaAskTicks{0};
++SDL_Window* g_topWindow = nullptr;  // overlay thread only
++constexpr auto kDeltaFresh = std::chrono::milliseconds(200);
++
++// The scripts' answer (any thread reads it).
++std::atomic<uint32_t> g_report{0};
++std::atomic<int64_t> g_reportTicks{0};
++std::atomic<bool> g_optionsRequest{false};
++
++// Game thread.
++struct RootView {
++    float left = -320.0f, top = 224.0f, right = 320.0f, bottom = -224.0f;
++    float view[6] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};  // a b tx c d ty
++    Clock::time_point drawn{};
++};
++std::unordered_map<uint32_t, RootView> g_roots;
++float g_lastX = 0.0f, g_lastY = 0.0f;
++bool g_lastValid = false;
++bool g_leftWasDown = false;
++float g_deltaX = 0.0f, g_deltaY = 0.0f;  // the mouse at the last kDeltaQuery
++bool g_deltaValid = false;
++float g_deltaYAnswer = 0.0f;  // its y, for the getObjectTransY that follows
++int32_t g_cachedCode = 0;     // the object query the last getObjectTransX answered
++float g_cachedY = kNotShown;  // and its y, for the getObjectTransY that follows
++bool g_loggedQuery = false;
++bool g_loggedObject = false;
++uint32_t g_loggedReport = 0xFFFFFFFFu;
++int g_reportLogs = 0;
++int g_errorLogs = 0;
++
++bool IsGuestPointer(uint32_t address) {
++    return (address >= 0x80000000u && address < 0x81800000u) || (address >= 0x90000000u && address < 0x94000000u);
++}
++
++bool SDLCALL WheelWatch(void*, SDL_Event* event) {
++    if (event->type == SDL_EVENT_MOUSE_MOTION && g_topHeld.load(std::memory_order_relaxed)) {
++        g_relX.fetch_add(static_cast<int>(std::lround(event->motion.xrel * 100.0f)), std::memory_order_relaxed);
++        g_relY.fetch_add(static_cast<int>(std::lround(event->motion.yrel * 100.0f)), std::memory_order_relaxed);
++    }
++    if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.which != SDL_TOUCH_MOUSEID &&
++        !InputBindings::InputBlocked()) {
++        const float flip = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
++        const int add = static_cast<int>(std::lround(event->wheel.y * flip * 1000.0f));
++        // Kept small: nothing piles up while no menu asks.
++        int value = g_wheelMilli.load(std::memory_order_relaxed);
++        while (!g_wheelMilli.compare_exchange_weak(value, std::clamp(value + add, -8000, 8000),
++                                                   std::memory_order_relaxed)) {
++        }
++    }
++    return true;
++}
++
++bool Fresh() {
++    const auto ticks = g_reportTicks.load(std::memory_order_relaxed);
++    if (ticks == 0) return false;
++    return Clock::now().time_since_epoch() - Clock::duration(ticks) < kReportFresh;
++}
++
++// The mouse over the picture, -1..1 (y down). False when it is not over it or the window lets the
++// game have no mouse (F10 open, the Modern camera holding it).
++bool Pointer(float* x, float* y) {
++    if (InputBindings::InputBlocked()) return false;
++    SDL_Window* window = SDL_GetKeyboardFocus();
++    if (window == nullptr || SDL_GetMouseFocus() != window || SDL_GetWindowRelativeMouseMode(window)) return false;
++    return PADGetMousePointer(x, y) != FALSE;
++}
++
++uint32_t StateQuery() {
++    float x = 0.0f, y = 0.0f;
++    const bool valid = Pointer(&x, &y);
++    const bool moved = valid && (!g_lastValid || std::fabs(x - g_lastX) > kMoveThreshold ||
++                                 std::fabs(y - g_lastY) > kMoveThreshold);
++    g_lastValid = valid;
++    if (valid) {
++        g_lastX = x;
++        g_lastY = y;
++    }
++    bool leftDown = false;
++    SDL_Window* window = SDL_GetKeyboardFocus();
++    if (!InputBindings::InputBlocked() && window != nullptr && SDL_GetMouseFocus() == window) {
++        leftDown = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
++    }
++    const bool click = leftDown && !g_leftWasDown;
++    g_leftWasDown = leftDown;
++
++    // Whole notches; a touchpad's fractions wait for the next ones.
++    int value = g_wheelMilli.load(std::memory_order_relaxed);
++    int notches = 0;
++    do {
++        notches = value / 1000;
++    } while (notches != 0 &&
++             !g_wheelMilli.compare_exchange_weak(value, value - notches * 1000, std::memory_order_relaxed));
++    const uint32_t up = static_cast<uint32_t>(std::clamp(notches, 0, 63));
++    const uint32_t down = static_cast<uint32_t>(std::clamp(-notches, 0, 63));
++
++    uint32_t state = 0;
++    if (moved) state |= 1u;
++    if (click) state |= 2u;
++    if (valid) state |= 4u;
++    state |= up << 3;
++    state |= down << 9;
++    if (g_optionsRequest.exchange(false, std::memory_order_relaxed)) state |= 1u << 15;
++    if (!g_loggedQuery) {
++        g_loggedQuery = true;
++        RT_LOGF("lifeking", "menu mouse: the menu scripts ask for the mouse (pointer %s)\n",
++                valid ? "over the picture" : "away");
++    }
++    return state;
++}
++
++void Report(uint32_t flags) {
++    g_report.store(flags, std::memory_order_relaxed);
++    g_reportTicks.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
++    if ((flags & kReportError) != 0 && g_errorLogs < 5) {
++        ++g_errorLogs;
++        RT_LOGF("lifeking", "menu mouse: the menu script failed this frame (lkMenuMouse, menu_mouse.nut)\n");
++    }
++    const uint32_t logged = flags & (kReportMenuOpen | kReportList | kReportScene);
++    if (logged != g_loggedReport && g_reportLogs < 60) {
++        g_loggedReport = logged;
++        ++g_reportLogs;
++        RT_LOGF("lifeking", "menu mouse: menu %s, options list %s, mouse %s, skippable scene %s\n",
++                (flags & kReportMenuOpen) ? "open" : "closed", (flags & kReportList) ? "shown" : "none",
++                (flags & kReportOverItem) ? "on the selected option" : "off the options",
++                (flags & kReportScene) ? "yes" : "no");
++    }
++    const bool walking = (flags & kReportWalking) != 0;
++    static bool loggedWalking = false;
++    static int walkingLogs = 0;
++    if (walking != loggedWalking && walkingLogs < 40) {
++        loggedWalking = walking;
++        ++walkingLogs;
++        RT_LOGF("lifeking", "menu mouse: the king %s under the player's control\n", walking ? "walks" : "is not");
++    }
++}
++
++uint32_t FindObject(CpuContext* ctx, uint32_t manager, uint32_t id) {
++    const CpuContext saved = *ctx;
++    ctx->gpr[3] = manager;
++    ctx->gpr[4] = id;
++    GuestFunctions::BaseTranslation(kFindObject)(ctx);
++    const uint32_t object = ctx->gpr[3];
++    *ctx = saved;
++    return object;
++}
++
++struct Affine {
++    float a, b, tx, c, d, ty;
++};
++
++Affine ReadAffine(uint32_t matrix) {
++    return {Memory::ReadFloat32(matrix + 0x00u), Memory::ReadFloat32(matrix + 0x04u),
++            Memory::ReadFloat32(matrix + 0x0Cu), Memory::ReadFloat32(matrix + 0x10u),
++            Memory::ReadFloat32(matrix + 0x14u), Memory::ReadFloat32(matrix + 0x1Cu)};
++}
++
++// The mouse in the space of the pane of object id (or of its parent, or 0..1 in its box), x and y.
++void ObjectQuery(CpuContext* ctx, int32_t code, float* outX, float* outY) {
++    *outX = *outY = kNotShown;
++    uint32_t id = 0;
++    bool parentSpace = false;
++    bool box = false;
++    if (code <= kBoxBase) {
++        id = static_cast<uint32_t>(kBoxBase - code);
++        box = true;
++    } else {
++        const uint32_t key = static_cast<uint32_t>(kFirstObjectQuery - code);  // 2 id + parent
++        id = key / 2u;
++        parentSpace = (key % 2u) != 0;
++    }
++    const uint32_t object = FindObject(ctx, ctx->gpr[3], id);
++    if (!IsGuestPointer(object)) return;
++    const uint32_t pane = Memory::Read32(object + 0x68u);
++    if (!IsGuestPointer(pane)) return;
++    // On screen: it and every parent visible, its root drawn lately.
++    uint32_t root = 0;
++    for (uint32_t p = pane, depth = 0; p != 0; p = Memory::Read32(p + 0x0Cu), ++depth) {
++        if (!IsGuestPointer(p) || depth > 64 || (Memory::Read8(p + 0xBBu) & 1u) == 0) return;
++        root = p;
++    }
++    const auto it = g_roots.find(root);
++    if (it == g_roots.end() || Clock::now() - it->second.drawn > kRootFresh) return;
++    const RootView& view = it->second;
++
++    float nx = 0.0f, ny = 0.0f;
++    if (!Pointer(&nx, &ny)) {
++        *outX = *outY = kOutside;
++        return;
++    }
++    const float vx = view.left + (nx + 1.0f) * 0.5f * (view.right - view.left);
++    const float vy = view.top + (ny + 1.0f) * 0.5f * (view.bottom - view.top);
++
++    Affine m{};
++    const uint32_t space = parentSpace ? Memory::Read32(pane + 0x0Cu) : pane;
++    if (space != 0) {
++        m = ReadAffine(space + 0x84u);
++    } else {
++        m = {view.view[0], view.view[1], view.view[2], view.view[3], view.view[4], view.view[5]};
++    }
++    const float det = m.a * m.d - m.b * m.c;
++    if (!(std::fabs(det) > 1e-12f) || !std::isfinite(det)) return;
++    const float dx = vx - m.tx, dy = vy - m.ty;
++    *outX = (m.d * dx - m.b * dy) / det;
++    *outY = (-m.c * dx + m.a * dy) / det;
++    if (box) {
++        // The pane's box from its origin (+0xBA: column + 3 * row, column 0 left, row 0 top) and size
++        // (+0x4C, +0x50), in its own space (y up).
++        const uint8_t origin = Memory::Read8(pane + 0xBAu);
++        const float w = Memory::ReadFloat32(pane + 0x4Cu), h = Memory::ReadFloat32(pane + 0x50u);
++        if (!(w > 0.01f) || !(h > 0.01f) || !std::isfinite(w) || !std::isfinite(h)) {
++            *outX = *outY = kNotShown;
++            return;
++        }
++        const float left = -0.5f * static_cast<float>(origin % 3u) * w;
++        const float top = 0.5f * static_cast<float>(std::min<uint32_t>(origin / 3u, 2u)) * h;
++        *outX = (*outX - left) / w;
++        *outY = (top - *outY) / h;
++        return;
++    }
++    if (!g_loggedObject) {
++        g_loggedObject = true;
++        RT_LOGF("lifeking", "menu mouse: first option list on screen (object %u, %s space): mouse %.2f,%.2f "
++                "-> view %.0f,%.0f (rect %.0f,%.0f..%.0f,%.0f) -> %.0f,%.0f\n", id,
++                parentSpace ? "parent" : "own", nx, ny, vx, vy, view.left, view.top, view.right, view.bottom,
++                *outX, *outY);
++    }
++}
++
++// The mouse's move since the last ask (top view's cursor, ModeGameViewCity): x, and y kept for the
++// getObjectTransY that follows. Nothing while it is not over the picture.
++float DeltaQuery() {
++    g_deltaAskTicks.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
++    if (g_topHeld.load(std::memory_order_relaxed)) {
++        // The window holds the mouse: its motion, in the window's half widths / heights.
++        const float rx = static_cast<float>(g_relX.exchange(0, std::memory_order_relaxed)) / 100.0f;
++        const float ry = static_cast<float>(g_relY.exchange(0, std::memory_order_relaxed)) / 100.0f;
++        int w = 0, h = 0;
++        SDL_Window* window = SDL_GetKeyboardFocus();
++        if (window == nullptr || !SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0) {
++            g_deltaYAnswer = 0.0f;
++            return 0.0f;
++        }
++        g_deltaValid = false;
++        g_deltaYAnswer = InputBindings::InputBlocked() ? 0.0f : ry / (0.5f * static_cast<float>(h));
++        return InputBindings::InputBlocked() ? 0.0f : rx / (0.5f * static_cast<float>(w));
++    }
++    float x = 0.0f, y = 0.0f;
++    const bool valid = Pointer(&x, &y);
++    float dx = 0.0f;
++    g_deltaYAnswer = 0.0f;
++    if (valid && g_deltaValid) {
++        dx = x - g_deltaX;
++        g_deltaYAnswer = y - g_deltaY;
++    }
++    g_deltaValid = valid;
++    g_deltaX = x;
++    g_deltaY = y;
++    return dx;
++}
++
++void SetFloatResult(CpuContext* ctx, float value) {
++    ctx->fpr[1].d = static_cast<double>(value);
++}
++
++} // namespace
++
++bool LifeKing_GameMenuOpen() {
++    return Fresh() && (g_report.load(std::memory_order_relaxed) & kReportMenuOpen) != 0;
++}
++
++bool LifeKing_InSkippableScene() {
++    return Fresh() && (g_report.load(std::memory_order_relaxed) & kReportScene) != 0;
++}
++
++bool LifeKing_Walking() {
++    return Fresh() && (g_report.load(std::memory_order_relaxed) & kReportWalking) != 0;
++}
++
++void LifeKing_RequestOptions() {
++    g_optionsRequest.store(true, std::memory_order_relaxed);
++    RT_LOGF("lifeking", "menu mouse: the player asks for the Options\n");
++}
++
++bool LifeKing_MenuClickBlocked() {
++    if (!Fresh()) return false;
++    const uint32_t flags = g_report.load(std::memory_order_relaxed);
++    return (flags & kReportMenuOpen) != 0 && (flags & kReportList) != 0 && (flags & kReportOverItem) == 0;
++}
++
++void LifeKing_MenuMouseUpdate() {
++    if (!g_watchInstalled) g_watchInstalled = SDL_AddEventWatch(WheelWatch, nullptr);
++    // The top view asks for the mouse's motion every frame: the window holds the mouse while it does
++    // (and has the focus, with nothing over the game), so the cursor goes as far as the view allows.
++    const auto ticks = g_deltaAskTicks.load(std::memory_order_relaxed);
++    const bool asked = ticks != 0 && Clock::now().time_since_epoch() - Clock::duration(ticks) < kDeltaFresh;
++    SDL_Window* focus = SDL_GetKeyboardFocus();
++    const bool want = asked && focus != nullptr && !InputBindings::InputBlocked() && !LifeKing_GameMenuOpen() &&
++                      !LifeKing_CameraHoldsMouse();
++    SDL_Window* window = want ? focus : nullptr;
++    if (window == g_topWindow) return;
++    if (g_topWindow != nullptr) SDL_SetWindowRelativeMouseMode(g_topWindow, false);
++    if (window != nullptr && !SDL_SetWindowRelativeMouseMode(window, true)) window = nullptr;
++    g_topWindow = window;
++    g_relX.store(0, std::memory_order_relaxed);
++    g_relY.store(0, std::memory_order_relaxed);
++    g_topHeld.store(window != nullptr, std::memory_order_relaxed);
++    RT_LOGF("lifeking", "top view: mouse %s\n", window != nullptr ? "held by the window" : "free");
++}
++
++void LifeKing_MenuMouseNoteDraw(uint32_t pane, uint32_t drawInfo) {
++    if (Memory::Read32(pane + 0x0Cu) != 0 || !IsGuestPointer(drawInfo)) return;
++    RootView& view = g_roots[pane];
++    const float left = Memory::ReadFloat32(drawInfo + 0x34u), top = Memory::ReadFloat32(drawInfo + 0x38u);
++    const float right = Memory::ReadFloat32(drawInfo + 0x3Cu), bottom = Memory::ReadFloat32(drawInfo + 0x40u);
++    if (std::isfinite(left) && std::isfinite(right) && std::isfinite(top) && std::isfinite(bottom) &&
++        right > left && top != bottom) {
++        view.left = left;
++        view.top = top;
++        view.right = right;
++        view.bottom = bottom;
++    }
++    const Affine m = ReadAffine(drawInfo + 0x04u);
++    if (std::isfinite(m.a) && std::isfinite(m.d) && std::isfinite(m.tx) && std::isfinite(m.ty)) {
++        view.view[0] = m.a;
++        view.view[1] = m.b;
++        view.view[2] = m.tx;
++        view.view[3] = m.c;
++        view.view[4] = m.d;
++        view.view[5] = m.ty;
++    }
++    view.drawn = Clock::now();
++    if (g_roots.size() > 256) {  // layouts destroyed long ago
++        const auto now = Clock::now();
++        for (auto it = g_roots.begin(); it != g_roots.end();) {
++            it = now - it->second.drawn > std::chrono::seconds(5) ? g_roots.erase(it) : std::next(it);
++        }
++    }
++}
++
++// PlatformMenuManager::getObjectTransX: the scripts' questions about the mouse (ids below -1).
++extern "C" void LifeKing_GetObjectTransX(CpuContext* ctx) {
++    const int32_t code = static_cast<int32_t>(ctx->gpr[4]);
++    if (code == kStateQuery) {
++        SetFloatResult(ctx, static_cast<float>(StateQuery()));
++        return;
++    }
++    if (code == kDeltaQuery) {
++        SetFloatResult(ctx, DeltaQuery());
++        return;
++    }
++    if (code <= kFirstObjectQuery && code > kReportBase) {
++        float x = kNotShown, y = kNotShown;
++        ObjectQuery(ctx, code, &x, &y);
++        g_cachedCode = code;
++        g_cachedY = y;
++        SetFloatResult(ctx, x);
++        return;
++    }
++    GuestFunctions::BaseTranslation(kGetObjectTransX)(ctx);
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 80098774, LifeKing_GetObjectTransX);
++
++// PlatformMenuManager::getObjectTransY: the y of the question just asked, and the scripts' answer.
++extern "C" void LifeKing_GetObjectTransY(CpuContext* ctx) {
++    const int32_t code = static_cast<int32_t>(ctx->gpr[4]);
++    if (code <= kReportBase && code > kReportBase - kReportFlagsMax) {
++        Report(static_cast<uint32_t>(kReportBase - code));
++        SetFloatResult(ctx, 0.0f);
++        return;
++    }
++    if (code <= kFirstObjectQuery && code > kReportBase) {
++        float y = kNotShown;
++        if (code == g_cachedCode) {
++            y = g_cachedY;
++        } else {
++            float x = kNotShown;
++            ObjectQuery(ctx, code, &x, &y);
++        }
++        SetFloatResult(ctx, y);
++        return;
++    }
++    if (code == kDeltaQuery) {
++        SetFloatResult(ctx, g_deltaYAnswer);
++        return;
++    }
++    if (code < -1) {
++        SetFloatResult(ctx, 0.0f);
++        return;
++    }
++    GuestFunctions::BaseTranslation(kGetObjectTransY)(ctx);
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 800987B4, LifeKing_GetObjectTransY);
+diff --git a/runtime/src/hle/lifeking_menu_mouse.h b/runtime/src/hle/lifeking_menu_mouse.h
+new file mode 100644
+index 0000000..ff481ef
+--- /dev/null
++++ b/runtime/src/hle/lifeking_menu_mouse.h
+@@ -0,0 +1,26 @@
++#pragma once
++// My Life as a King (WFCPGD): the mouse in the game's own menus. See lifeking_menu_mouse.cpp.
++
++#include <cstdint>
++
++// What the menu scripts said about this frame (fresh for a quarter of a second, false after).
++// A game menu or dialog is open (the script's current menu is not its root menu).
++bool LifeKing_GameMenuOpen();
++// A scene that the game lets the player skip is playing (its Start skip is ready).
++bool LifeKing_InSkippableScene();
++// A list of options is on screen and the mouse is not over one of them: a left click there is not
++// the A button (it would confirm whichever option is selected).
++bool LifeKing_MenuClickBlocked();
++// The king walks under the player's control (no game menu, no scene): Esc / View / Create there open
++// the game's Options menu.
++bool LifeKing_Walking();
++// Asks the scripts to open the Options menu (taken by ModeGameWalking within a few frames, or dropped).
++void LifeKing_RequestOptions();
++
++// Once a frame on the overlay's thread (settings_overlay Draw, which pumps SDL's events): installs the
++// wheel watch.
++void LifeKing_MenuMouseUpdate();
++
++// From nw4r::lyt::Pane::Draw (lifeking_ui_scale.cpp): a layout's root pane is drawn with this
++// DrawInfo (its view rectangle and view matrix are what the mouse is mapped through).
++void LifeKing_MenuMouseNoteDraw(uint32_t pane, uint32_t drawInfo);
 diff --git a/runtime/src/hle/lifeking_natives.cpp b/runtime/src/hle/lifeking_natives.cpp
 new file mode 100644
-index 0000000..e8c2218
+index 0000000..a421f59
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_natives.cpp
-@@ -0,0 +1,582 @@
+@@ -0,0 +1,611 @@
 +// Natives for My Life as a King (WiiWare PAL, WFCPGD): functions of its own SDK build that need a
 +// host-side answer. Registered only while WFCPGD runs (FOREIGN_GAME_NATIVE, see hle_stubs.h).
 +
++#include "hle/lifeking_camera.h"
 +#include "hle_stubs.h"
 +#include "memory.h"
 +
@@ -11246,6 +12590,11 @@ index 0000000..e8c2218
 +// (GameCamera::SetFrustum 0x800406F4 keeps t, b, l, r, n, f at +0x80..+0x94; 0x80040840 and 0x800408EC
 +// read r at +0x8C, l at +0x88 and n at +0x90). The camera is r3 + [r3 + 0x5004] * 0x22C + 0xA84. That
 +// copy is widened for the length of the call and put back after, so nothing else sees it changed.
++//
++// The Modern camera (lifeking_camera.cpp) can look down on the king from far above: the wedge is flat
++// (left and right only, from the camera's spot), so objects beside the king, right under a camera that
++// looks down, fell outside it although they are in the picture (ground pieces at the sides, zoomed
++// out). While Modern holds the view the wedge is opened wider still, by more the more it looks down.
 +extern "C" void LifeKing_CullObjects(CpuContext* ctx) {
 +    const float scale = GX_HLE_FieldOfViewScale();
 +    const uint32_t self = ctx->gpr[3];
@@ -11253,14 +12602,37 @@ index 0000000..e8c2218
 +    const float t = ReadGuestF32(camera + 0x80u), b = ReadGuestF32(camera + 0x84u);
 +    const float l = ReadGuestF32(camera + 0x88u), r = ReadGuestF32(camera + 0x8Cu), n = ReadGuestF32(camera + 0x90u);
 +    const float xScale = r != l ? 2.0f * n / (r - l) : 0.0f;
-+    const bool widen = scale != 1.0f && n > 0.0f && xScale > 0.0f && xScale <= kGX_HLE_WorldCameraMaxScale;
++    const float modern = LifeKing_CameraWedgeScale();
++    const bool world = n > 0.0f && xScale > 0.0f && xScale <= kGX_HLE_WorldCameraMaxScale;
++    const bool widen = world && (scale != 1.0f || modern != 1.0f);
 +    if (!widen) {
 +        GuestFunctions::BaseTranslation(0x800369D8u)(ctx);
 +        return;
 +    }
-+    const float wide[4] = {t * scale, b * scale, l * scale, r * scale};
++    const float side = scale * modern;
++    const float wide[4] = {t * scale, b * scale, l * side, r * side};
 +    for (uint32_t i = 0; i < 4; ++i) WriteGuestF32(camera + 0x80u + i * 4u, wide[i]);
++    // The wedge's tip is the camera's position (its CameraData +0x74; +0x8C the target): moved back,
++    // level, for the call, then put back.
++    const float pull = LifeKing_CameraCullPullBack();
++    const uint32_t data = Memory::Read32(camera + 0x0Cu);
++    float position[3] = {0, 0, 0};
++    bool moved = false;
++    if (pull > 0.0f && data >= 0x80000000u && data < 0x81800000u) {
++        for (uint32_t i = 0; i < 3; ++i) position[i] = ReadGuestF32(data + 0x74u + i * 4u);
++        const float dx = position[0] - ReadGuestF32(data + 0x8Cu), dz = position[2] - ReadGuestF32(data + 0x94u);
++        const float flat = std::sqrt(dx * dx + dz * dz);
++        if (std::isfinite(flat) && flat > 1e-3f) {
++            WriteGuestF32(data + 0x74u, position[0] + dx / flat * pull);
++            WriteGuestF32(data + 0x7Cu, position[2] + dz / flat * pull);
++            moved = true;
++        }
++    }
 +    GuestFunctions::BaseTranslation(0x800369D8u)(ctx);
++    if (moved) {
++        WriteGuestF32(data + 0x74u, position[0]);
++        WriteGuestF32(data + 0x7Cu, position[2]);
++    }
 +    // Put the game's values back, unless the game set new ones meanwhile.
 +    const float original[4] = {t, b, l, r};
 +    for (uint32_t i = 0; i < 4; ++i) {
@@ -11727,6 +13099,87 @@ index 0000000..e8c2218
 +    }
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800CB040, LifeKing_MenuAnimeUpdate);
+diff --git a/runtime/src/hle/lifeking_options.cpp b/runtime/src/hle/lifeking_options.cpp
+new file mode 100644
+index 0000000..cd28f6b
+--- /dev/null
++++ b/runtime/src/hle/lifeking_options.cpp
+@@ -0,0 +1,75 @@
++// The game's own Options menu (My Life as a King, WFCPGD) shows the F10 settings too.
++//
++// The menu is the script class MenuOption (rewritten by port/lk-tools/make_fps60_scripts.py, see
++// options_menu.nut there). Scripts cannot call the runtime, but they write their texts through the
++// game's native PlatformMenuManager::setTextBoxText (0x800992BC: r3 the manager, r4 the text box's
++// object id, r5 the UTF-8 text). A text that starts with "#lk:" is a command for the runtime instead
++// (settings_overlay::GameMenuCommand): it may change one setting, the same way F10 does (applied and
++// saved to Config.toml), and its answer, the values of the rows the menu shows, is what the text box
++// gets. The answer is written on the guest stack below the caller's frame for the game's own call.
++#include "hle_stubs.h"
++#include "memory.h"
++#include "settings_overlay.h"
++
++#include "guest_abi/cpu_context.h"
++#include "guest_function_imports.h"
++#include "runtime_log.h"
++
++#include <cstdint>
++#include <string>
++
++namespace {
++constexpr uint32_t kSetTextBoxText = 0x800992BCu;
++constexpr uint32_t kMaxCommand = 1024u;
++bool g_firstCommandLogged = false;
++
++bool IsCommand(uint32_t text) {
++    return text != 0 && Memory::Read8(text) == '#' && Memory::Read8(text + 1) == 'l' &&
++           Memory::Read8(text + 2) == 'k' && Memory::Read8(text + 3) == ':';
++}
++} // namespace
++
++extern "C" void LifeKing_SetTextBoxText(CpuContext* ctx) {
++    const uint32_t text = ctx->gpr[5];
++    if (!IsCommand(text)) {
++        GuestFunctions::BaseTranslation(kSetTextBoxText)(ctx);
++        return;
++    }
++    std::string command;
++    for (uint32_t i = 0; i < kMaxCommand; ++i) {
++        const uint8_t c = Memory::Read8(text + i);
++        if (c == 0) break;
++        command.push_back(static_cast<char>(c));
++    }
++    // "#lk:log:<text>": a line for console.log from a script (menu_mouse.nut reports its errors so);
++    // nothing is written to a text box (the scripts send it with an id no object has).
++    if (command.rfind("#lk:log:", 0) == 0) {
++        static int logged = 0;
++        if (logged < 40) {
++            ++logged;
++            RT_LOGF("lifeking", "script: %s\n", command.c_str() + 8);
++        }
++        return;
++    }
++    const std::string answer = settings_overlay::GameMenuCommand(command);
++    if (!g_firstCommandLogged) {
++        g_firstCommandLogged = true;
++        RT_LOGF("lifeking", "options menu: first command %s -> %s\n", command.c_str(), answer.c_str());
++    }
++    // A frame of our own below the caller's: back chain at +0, the game's call keeps its link
++    // register at +4 of it, the answer from +0x10.
++    const uint32_t savedSp = ctx->gpr[1];
++    const uint32_t size = (0x10u + static_cast<uint32_t>(answer.size()) + 1u + 0x1Fu) & ~0xFu;
++    const uint32_t sp = (savedSp - size) & ~0xFu;
++    Memory::Write32(sp, savedSp);
++    const uint32_t buffer = sp + 0x10u;
++    for (size_t i = 0; i < answer.size(); ++i) {
++        Memory::Write8(buffer + static_cast<uint32_t>(i), static_cast<uint8_t>(answer[i]));
++    }
++    Memory::Write8(buffer + static_cast<uint32_t>(answer.size()), 0);
++    ctx->gpr[1] = sp;
++    ctx->gpr[5] = buffer;
++    GuestFunctions::BaseTranslation(kSetTextBoxText)(ctx);
++    ctx->gpr[1] = savedSp;
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 800992BC, LifeKing_SetTextBoxText);
 diff --git a/runtime/src/hle/lifeking_shadows.cpp b/runtime/src/hle/lifeking_shadows.cpp
 new file mode 100644
 index 0000000..f29b290
@@ -12304,10 +13757,10 @@ index 0000000..ca50342
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800D125C, LifeKing_LogoThreadStep);
 diff --git a/runtime/src/hle/lifeking_ui_scale.cpp b/runtime/src/hle/lifeking_ui_scale.cpp
 new file mode 100644
-index 0000000..730ef36
+index 0000000..65c6c82
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_ui_scale.cpp
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,619 @@
 +// F10 "UI scale" for My Life as a King (WFCPGD): one size per kind of on-screen element.
 +//
 +// The game draws all its 2D interface with nw4r::lyt: a few layouts (menu_eu.arc: common, menu_build,
@@ -12330,6 +13783,7 @@ index 0000000..730ef36
 +// game and its scripts never see them changed, and a change in F10 shows on the next frame.
 +#include "hle_stubs.h"
 +#include "memory.h"
++#include "hle/lifeking_menu_mouse.h"
 +
 +#include "guest_abi/cpu_context.h"
 +#include "guest_function_imports.h"
@@ -12909,10 +14363,12 @@ index 0000000..730ef36
 +    if (remap) GX_HLE_SetScreenRemap(false, 0.0f, 0.0f, 1.0f);
 +}
 +
-+// nw4r::lyt::Pane::Draw (0x801CF9A0), which draws only visible panes: tells when the quest map is
-+// on screen (map_bas, map.brlyt), for the tutorial hand.
++// nw4r::lyt::Pane::Draw (0x801CF9A0, r3 pane, r4 DrawInfo), which draws only visible panes: tells
++// when the quest map is on screen (map_bas, map.brlyt), for the tutorial hand, and which layouts are
++// drawn, for the mouse in the menus (lifeking_menu_mouse.cpp).
 +extern "C" void LifeKing_PaneDraw(CpuContext* ctx) {
 +    const uint32_t pane = ctx->gpr[3];
++    LifeKing_MenuMouseNoteDraw(pane, ctx->gpr[4]);  // a layout's root: where the mouse maps to
 +    if (Memory::Read32(pane + 0xBCu) == 0x6D61705Fu /* "map_" */ && (Memory::Read8(pane + 0xBBu) & 1u) != 0 &&
 +        IsNamed(pane, "map_bas")) {
 +        g_mapShownFrame = g_frame;
@@ -13512,7 +14968,7 @@ index 00659d0..8455ec8 100644
  }
  
 diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
-index cd236a9..e8d304e 100644
+index cd236a9..353e197 100644
 --- a/runtime/src/hle/vi.cpp
 +++ b/runtime/src/hle/vi.cpp
 @@ -9,6 +9,11 @@
@@ -13620,7 +15076,7 @@ index cd236a9..e8d304e 100644
 +
 +// True while any open controller has the chosen button (or trigger, or stick direction) held.
 +bool FastForwardButtonHeld(uint32_t binding) {
-+    if (binding == PAD_NATIVE_BUTTON_DISABLED || binding == PAD_NATIVE_BUTTON_INVALID) {
++    if (binding == PAD_NATIVE_BUTTON_DISABLED || binding == PAD_NATIVE_BUTTON_INVALID || !PADSDLReady()) {
 +        return false;
 +    }
 +    int count = 0;
@@ -14220,7 +15676,7 @@ index 0000000..5467b9c
 +} // namespace LifeKingProfiler
 +#endif
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 56bec9f..ab43f13 100644
+index 56bec9f..f018a12 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -14339,7 +15795,22 @@ index 56bec9f..ab43f13 100644
  
      if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
          const auto accessType = record->ExceptionInformation[0];
-@@ -1402,7 +1480,8 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1067,6 +1145,14 @@ LONG CALLBACK SehLogger(EXCEPTION_POINTERS* info) {
+     if ((info->ExceptionRecord->ExceptionCode & 0x20000000u) != 0) {
+         return EXCEPTION_CONTINUE_SEARCH;
+     }
++    // RPC/COM raise plain Win32 error codes (severity bits clear), e.g. 0x6BA
++    // RPC_S_SERVER_UNAVAILABLE from MMDevApi when the Windows audio service is
++    // unavailable or restarting. Their own frames catch them. Only codes with
++    // error severity (0xC0000000, hardware faults) are fatal at first chance;
++    // a truly unhandled one still reaches UnhandledSehFilter.
++    if ((info->ExceptionRecord->ExceptionCode & 0xC0000000u) != 0xC0000000u) {
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
+     return ReportFatalSehAndExit(info);
+ }
+ 
+@@ -1402,7 +1488,8 @@ int RuntimeMain(int argc, char** argv) {
          auroraConfig.logCallback = &RuntimeAuroraLogCallback;
          auroraConfig.logLevel = LOG_DEBUG;
          RuntimeConfigFile::MigrateLegacyForceAspect();
@@ -14349,7 +15820,7 @@ index 56bec9f..ab43f13 100644
          const bool forceAspect = RuntimeConfigFile::ForceAspectEnabled();
          auroraConfig.windowWidth = configWidescreen ? 854 : 640;
          auroraConfig.windowHeight = 480;
-@@ -1457,7 +1536,19 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1457,7 +1544,19 @@ int RuntimeMain(int argc, char** argv) {
              return "unknown";
          };
  
@@ -14370,7 +15841,7 @@ index 56bec9f..ab43f13 100644
          for (const auto& entry : kGraphicsBackends) {
              if (backend == entry.configName) {
                  auroraConfig.desiredBackend = entry.backend;
-@@ -1587,4 +1678,14 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1587,4 +1686,14 @@ int RuntimeMain(int argc, char** argv) {
  int main(int argc, char** argv) {
      return RuntimeMain(argc, argv);
  }
@@ -14806,20 +16277,22 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..96490bc 100644
+index 6c2083a..33c40cd 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,11 @@
  #include "settings_overlay.h"
 +#include "lifeking_version.h"
 +
 +#include "hle/gx/gx_frame_trace.h"
 +#include "hle/input/touch_controls.h"
++#include "hle/lifeking_camera.h"
++#include "hle/lifeking_menu_mouse.h"
 +#include "guest_abi/guest_region.h"
  #include "gx_worker.h"
  #include "audio_backend.h"
  #include "aurora_events.h"
-@@ -9,6 +14,8 @@
+@@ -9,6 +16,8 @@
  #include "game_graphics_options.h"
  #include "music_attenuation.h"
  #include "runtime_config.h"
@@ -14828,8 +16301,32 @@ index 6c2083a..96490bc 100644
  #include "runtime_log.h"
  #include "wiimote_host.h"
  
-@@ -80,6 +87,8 @@ bool g_restartPromptOpen = false;
+@@ -21,6 +30,9 @@
+ #include <SDL3/SDL_timer.h>
+ 
+ #include <array>
++#include <functional>
++#include <mutex>
++#include <vector>
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
+@@ -29,6 +41,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ #include <limits>
+ #include <iostream>
+ #include <string>
+@@ -78,8 +91,14 @@ bool g_topBarVisible = false;
+ bool g_exitPromptOpen = false;
+ bool g_restartPromptOpen = false;
  bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
++// My Life as a King's camera: 0 Original, 1 Modern (lifeking_camera.cpp).
++int g_cameraMode = RuntimeConfigFile::CameraMode("original") == "modern" ? 1 : 0;
++// Its mouse speed, in percent (RuntimeConfigFile::MouseSensitivity).
++int g_mouseSensitivityPercent = static_cast<int>(std::lround(RuntimeConfigFile::MouseSensitivity(1.0f) * 100.0f));
  int g_controllerPort = 0;
  float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(1.0f);
 +// Field of view, in percent of the game's own (RuntimeConfigFile::FieldOfView).
@@ -14837,7 +16334,7 @@ index 6c2083a..96490bc 100644
  int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
  int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
  int g_soundEffectsVolumePercent =
-@@ -92,10 +101,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+@@ -92,10 +111,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
  bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
  int g_frameInterpolationMode = [] {
      switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
@@ -14852,7 +16349,7 @@ index 6c2083a..96490bc 100644
      default:
          return 0;
      }
-@@ -114,8 +125,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +135,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -14874,7 +16371,7 @@ index 6c2083a..96490bc 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +200,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +210,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -14892,7 +16389,7 @@ index 6c2083a..96490bc 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -435,7 +460,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +470,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -14913,7 +16410,7 @@ index 6c2083a..96490bc 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +504,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +514,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -14922,7 +16419,7 @@ index 6c2083a..96490bc 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +517,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +527,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -14941,7 +16438,7 @@ index 6c2083a..96490bc 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +575,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +585,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -14953,7 +16450,7 @@ index 6c2083a..96490bc 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +590,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +600,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -14965,7 +16462,7 @@ index 6c2083a..96490bc 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +602,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +612,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -14977,7 +16474,7 @@ index 6c2083a..96490bc 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -586,17 +636,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
+@@ -586,17 +646,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
  }
  
  void ApplyKeyboardPreset(uint32_t port) {
@@ -15010,7 +16507,7 @@ index 6c2083a..96490bc 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +684,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +694,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -15029,7 +16526,7 @@ index 6c2083a..96490bc 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -727,6 +791,37 @@ void DrawExpressionSettings() {
+@@ -727,6 +801,61 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -15064,18 +16561,44 @@ index 6c2083a..96490bc 100644
 +    ImGui::Unindent();
 +}
 +
++// My Life as a King: the camera, Original or Modern (lifeking_camera.cpp).
++void DrawCameraSettings() {
++    if (!GuestRegion::IsForeignGame()) {
++        return;
++    }
++    ImGui::Separator();
++    static constexpr const char* kCameraModeLabels[] = {"Original", "Modern"};
++    ImGui::SetNextItemWidth(220.0f);
++    if (ImGui::Combo("Camera", &g_cameraMode, kCameraModeLabels, 2)) {
++        LifeKing_HLE_SetCameraMode(g_cameraMode);
++        RuntimeConfigFile::SetCameraMode(g_cameraMode == 1 ? "modern" : "original");
++    }
++    ImGui::TextDisabled(g_cameraMode == 1
++        ? "In play: right stick, the mouse (or J/L I/K) turns the camera freely, mouse wheel or L2/R2 zoom (in menus the wheel scrolls), R3 or middle click puts it behind the king. Scenes keep the game's camera."
++        : "The game's own camera.");
++    ImGui::SetNextItemWidth(220.0f);
++    if (ImGui::SliderInt("Mouse camera speed", &g_mouseSensitivityPercent, 10, 500, "%d%%")) {
++        const float sensitivity = static_cast<float>(g_mouseSensitivityPercent) / 100.0f;
++        LifeKing_HLE_SetMouseSensitivity(sensitivity);
++        RuntimeConfigFile::SetMouseSensitivity(sensitivity);
++    }
++    ImGui::TextDisabled("How fast the mouse turns the camera (Modern, or the right-button drag in Original).");
++}
++
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -1064,6 +1159,7 @@ void DrawControllerSettings() {
+@@ -1064,7 +1193,9 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
 +    DrawFastForwardSettings();
      DrawRumbleSettings();
++    DrawCameraSettings();
  }
  
-@@ -1074,22 +1170,25 @@ void DrawAudioSettings() {
+ void DrawAudioSettings() {
+@@ -1074,22 +1205,25 @@ void DrawAudioSettings() {
          AudioBackend::Instance().SetMasterVolume(volume);
          RuntimeConfigFile::SetAudioVolume(volume);
      }
@@ -15105,7 +16628,7 @@ index 6c2083a..96490bc 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1114,6 +1213,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +1248,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -15115,7 +16638,7 @@ index 6c2083a..96490bc 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1246,180 @@ void DrawAudioSettings() {
+@@ -1144,24 +1281,180 @@ void DrawAudioSettings() {
      }
  }
  
@@ -15176,9 +16699,12 @@ index 6c2083a..96490bc 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-+        }
-+        ImGui::EndCombo();
-+    }
+         }
+         ImGui::EndCombo();
+     }
+-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+-        SetMkwForceAspect(g_forceAspect);
+-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    }
@@ -15221,12 +16747,9 @@ index 6c2083a..96490bc 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-         }
-         ImGui::EndCombo();
-     }
--    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
--        SetMkwForceAspect(g_forceAspect);
--        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++        }
++        ImGui::EndCombo();
++    }
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    }
@@ -15309,7 +16832,7 @@ index 6c2083a..96490bc 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1430,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +1465,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -15319,7 +16842,7 @@ index 6c2083a..96490bc 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1444,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +1479,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -15332,7 +16855,7 @@ index 6c2083a..96490bc 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1468,13 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +1503,13 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -15349,7 +16872,7 @@ index 6c2083a..96490bc 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1286,7 +1549,81 @@ void DrawGraphicsSettings() {
+@@ -1286,7 +1584,81 @@ void DrawGraphicsSettings() {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
      ImGui::Separator();
@@ -15432,7 +16955,7 @@ index 6c2083a..96490bc 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1390,7 +1727,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +1762,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -15441,7 +16964,7 @@ index 6c2083a..96490bc 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +1822,7 @@ void DrawTopBar() {
+@@ -1485,7 +1857,7 @@ void DrawTopBar() {
      ImGui::End();
      if (!ImGui::BeginMainMenuBar()) return;
  
@@ -15450,7 +16973,7 @@ index 6c2083a..96490bc 100644
      ImGui::Separator();
      const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
          return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +1870,18 @@ void DrawTopBar() {
+@@ -1533,6 +1905,18 @@ void DrawTopBar() {
          ImGui::EndMenu();
      }
  
@@ -15469,12 +16992,343 @@ index 6c2083a..96490bc 100644
      const ImGuiStyle& style = ImGui::GetStyle();
      const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
      const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1627,6 +1976,16 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1547,6 +1931,12 @@ void DrawTopBar() {
+     ImGui::EndMainMenuBar();
+ }
+ 
++// My Life as a King (WFCPGD), where Esc is one of the game's buttons.
++bool IsLifeKingGame() {
++    const char* id = GuestRegion::CurrentFacts().gameId;
++    return GuestRegion::IsForeignGame() && id != nullptr && std::strcmp(id, "WFCPGD") == 0;
++}
++
+ // Steam's desktop layout maps B to Escape on Valve controllers.
+ bool ValveControllerConnected() {
+     int count = 0;
+@@ -1614,6 +2004,315 @@ void ApplyInputBlockState() {
+ }
+ } // namespace
+ 
++// The game's own Options menu (My Life as a King, hle/lifeking_options.cpp) shows and changes the
++// settings below, as F10 does. A command is "#lk:<op>:<target>:<key>,<key>,..."; op is get, prev or
++// next: prev and next move the target setting one step (applied and saved like F10), then the answer
++// is the value of every key, one row each, separated by an empty line (the menu's row spacing).
++// A key "=text" is shown as is (the game's own camera settings). Changes that touch the renderer are
++// applied at the next Draw, on the overlay's thread.
++namespace {
++std::mutex g_gameMenuMutex;
++std::vector<std::function<void()>> g_gameMenuPending;
++
++void QueueGameMenuChange(std::function<void()> change) {
++    std::lock_guard<std::mutex> lock(g_gameMenuMutex);
++    g_gameMenuPending.push_back(std::move(change));
++}
++
++void ApplyGameMenuChanges() {
++    std::vector<std::function<void()>> pending;
++    {
++        std::lock_guard<std::mutex> lock(g_gameMenuMutex);
++        pending.swap(g_gameMenuPending);
++    }
++    for (auto& change : pending) {
++        change();
++    }
++}
++
++const char* OnOff(bool on) { return on ? "On" : "Off"; }
++
++std::string Percent(int percent) { return std::to_string(percent) + "%"; }
++
++// The picture's height in lines for each F10 resolution (the game draws 448 lines at 1x).
++constexpr std::array<const char*, 9> kGameMenuResolutionLabels = {
++    "Auto (window)", "448p", "672p", "896p", "1344p", "1792p", "2240p (4K)", "2688p", "3584p",
++};
++constexpr const char* kGameMenuDisplayLabels[] = {"Window", "Borderless", "Fullscreen"};
++constexpr int kGameMenuShadowResolutions[] = {0, 2048, 4096, 8192};
++constexpr const char* kGameMenuShadowResolutionLabels[] = {"Same as picture", "2048", "4096", "8192"};
++constexpr const char* kGameMenuShadowDistanceLabels[] = {"Near", "Medium", "Far"};
++
++int StepClamp(int value, int step, int lo, int hi) { return std::clamp(value + step, lo, hi); }
++
++// The value of one key, after moving it by step (-1, 0 or 1).
++std::string GameMenuValue(const std::string& key, int step) {
++    if (!key.empty() && key[0] == '=') {
++        return key.substr(1);
++    }
++    if (key == "resolution") {
++        int index = 0;
++        for (size_t i = 0; i < kResolutions.size(); ++i) {
++            if (std::fabs(kResolutions[i].scale - g_resolutionScale) < 0.001f) index = static_cast<int>(i);
++        }
++        if (step != 0) {
++            int next = StepClamp(index, step, 0, static_cast<int>(kResolutions.size()) - 1);
++            while (next != index && IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[next].scale)) {
++                next -= step;
++            }
++            if (next != index) {
++                index = next;
++                const float scale = kResolutions[static_cast<size_t>(index)].scale;
++                g_resolutionScale = scale;
++                QueueGameMenuChange([scale] { SetResolutionScale(scale); });
++            }
++        }
++        return kGameMenuResolutionLabels[static_cast<size_t>(index)];
++    }
++    if (key == "display") {
++        if (step != 0) {
++            const int mode = StepClamp(g_displayMode, step, 0, 2);
++            if (mode != g_displayMode) {
++                g_displayMode = mode;
++                QueueGameMenuChange([mode] {
++                    const auto wanted = static_cast<AuroraDisplayMode>(mode);
++                    aurora_set_display_mode(wanted);
++                    const AuroraDisplayMode active = aurora_get_display_mode();
++                    if (active == wanted) {
++                        RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(mode)]));
++                    }
++                    g_displayMode = static_cast<int>(active);
++                });
++            }
++        }
++        return kGameMenuDisplayLabels[std::clamp(g_displayMode, 0, 2)];
++    }
++    if (key == "vsync") {
++        if (step != 0) {
++            g_vsync = !g_vsync;
++            const bool on = g_vsync;
++            QueueGameMenuChange([on] {
++                aurora_enable_vsync(on);
++                RuntimeConfigFile::SetVsync(on);
++            });
++        }
++        return OnOff(g_vsync);
++    }
++    if (key == "fps") {
++        if (step != 0) {
++            g_showFps = !g_showFps;
++            const bool on = g_showFps;
++            QueueGameMenuChange([on] { RuntimeConfigFile::SetShowFps(on); });
++        }
++        return OnOff(g_showFps);
++    }
++    if (key == "fov") {
++        if (step != 0) {
++            const int lo = static_cast<int>(std::lround(RuntimeConfigFile::kMinFieldOfView * 100.0f));
++            const int hi = static_cast<int>(std::lround(RuntimeConfigFile::kMaxFieldOfView * 100.0f));
++            const int percent = StepClamp(g_fieldOfViewPercent, step * 5, lo, hi);
++            if (percent != g_fieldOfViewPercent) {
++                g_fieldOfViewPercent = percent;
++                QueueGameMenuChange([percent] {
++                    GX_HLE_SetFieldOfViewScale(static_cast<float>(percent) / 100.0f);
++                    RuntimeConfigFile::SetFieldOfView(static_cast<float>(percent) / 100.0f);
++                });
++            }
++        }
++        return Percent(g_fieldOfViewPercent);
++    }
++    if (key == "lod") {
++        if (step != 0) {
++            g_maxDetail = !g_maxDetail;
++            const bool on = g_maxDetail;
++            QueueGameMenuChange([on] {
++                LifeKing_HLE_SetMaxDetail(on);
++                RuntimeConfigFile::SetMaxDetail(on);
++            });
++        }
++        return OnOff(g_maxDetail);
++    }
++    if (key == "shadow_res") {
++        int index = 0;
++        for (int i = 0; i < static_cast<int>(std::size(kGameMenuShadowResolutions)); ++i) {
++            if (kGameMenuShadowResolutions[i] == g_shadowResolution) index = i;
++        }
++        if (step != 0) {
++            const int next = StepClamp(index, step, 0, static_cast<int>(std::size(kGameMenuShadowResolutions)) - 1);
++            if (next != index) {
++                index = next;
++                g_shadowResolution = kGameMenuShadowResolutions[index];
++                const int pixels = g_shadowResolution;
++                QueueGameMenuChange([pixels] {
++                    LifeKing_HLE_SetShadowResolution(pixels);
++                    RuntimeConfigFile::SetShadowResolution(pixels);
++                });
++            }
++        }
++        return kGameMenuShadowResolutionLabels[index];
++    }
++    if (key == "shadow_dist") {
++        if (step != 0) {
++            const int level = StepClamp(g_shadowDistance, step, 0, 2);
++            if (level != g_shadowDistance) {
++                g_shadowDistance = level;
++                QueueGameMenuChange([level] {
++                    LifeKing_HLE_SetShadowDistance(level);
++                    RuntimeConfigFile::SetShadowDistance(kShadowDistanceKeys[level]);
++                });
++            }
++        }
++        return kGameMenuShadowDistanceLabels[std::clamp(g_shadowDistance, 0, 2)];
++    }
++    if (key == "soft") {
++        if (step != 0) {
++            const float softness =
++                std::clamp(std::round((g_shadowSoftness + 0.25f * static_cast<float>(step)) * 4.0f) / 4.0f, 0.0f, 10.0f);
++            if (softness != g_shadowSoftness) {
++                g_shadowSoftness = softness;
++                QueueGameMenuChange([softness] {
++                    LifeKing_HLE_SetShadowSoftness(softness);
++                    RuntimeConfigFile::SetShadowSoftness(softness);
++                });
++            }
++        }
++        if (g_shadowSoftness <= 0.0f) return "Off";
++        char text[16];
++        std::snprintf(text, sizeof(text), "%.2f%%", g_shadowSoftness);
++        return text;
++    }
++    if (key.size() > 2 && key.compare(0, 2, "ui") == 0) {
++        const int category = std::atoi(key.c_str() + 2);
++        if (category < 0 || category >= std::min(LifeKing_HLE_UiScaleCategoryCount(), kMaxUiScaleCategories)) {
++            return "";
++        }
++        int& percent = g_uiScalePercent[category];
++        if (step != 0) {
++            const int lo = static_cast<int>(std::lround(RuntimeConfigFile::kMinUiScale * 100.0f));
++            const int hi = static_cast<int>(std::lround(RuntimeConfigFile::kMaxUiScale * 100.0f));
++            const int next = StepClamp(percent, step * 5, lo, hi);
++            if (next != percent) {
++                percent = next;
++                QueueGameMenuChange([category, next] {
++                    LifeKing_HLE_SetUiScale(category, static_cast<float>(next) / 100.0f);
++                    RuntimeConfigFile::SetUiScale(LifeKing_HLE_UiScaleCategoryKey(category), static_cast<float>(next) / 100.0f);
++                });
++            }
++        }
++        return Percent(percent);
++    }
++    if (key == "volume") {
++        if (step != 0) {
++            const int percent = StepClamp(g_audioVolumePercent, step * 5, 0, 100);
++            if (percent != g_audioVolumePercent) {
++                g_audioVolumePercent = percent;
++                QueueGameMenuChange([percent] {
++                    const float volume = static_cast<float>(percent) / 100.0f;
++                    AudioBackend::Instance().SetMasterVolume(volume);
++                    RuntimeConfigFile::SetAudioVolume(volume);
++                });
++            }
++        }
++        return Percent(g_audioVolumePercent);
++    }
++    if (key == "mute") {
++        if (step != 0) {
++            g_audioMuted = !g_audioMuted;
++            const bool on = g_audioMuted;
++            QueueGameMenuChange([on] {
++                AudioBackend::Instance().SetMuted(on);
++                RuntimeConfigFile::SetAudioMuted(on);
++            });
++        }
++        return OnOff(g_audioMuted);
++    }
++    if (key == "camera_mode") {
++        if (step != 0) {
++            g_cameraMode = g_cameraMode == 1 ? 0 : 1;
++            const int mode = g_cameraMode;
++            QueueGameMenuChange([mode] {
++                LifeKing_HLE_SetCameraMode(mode);
++                RuntimeConfigFile::SetCameraMode(mode == 1 ? "modern" : "original");
++            });
++        }
++        return g_cameraMode == 1 ? "Modern" : "Original";
++    }
++    if (key == "mouse_sens") {
++        if (step != 0) {
++            const int percent = StepClamp(g_mouseSensitivityPercent, step * 10, 10, 500);
++            if (percent != g_mouseSensitivityPercent) {
++                g_mouseSensitivityPercent = percent;
++                QueueGameMenuChange([percent] {
++                    const float sensitivity = static_cast<float>(percent) / 100.0f;
++                    LifeKing_HLE_SetMouseSensitivity(sensitivity);
++                    RuntimeConfigFile::SetMouseSensitivity(sensitivity);
++                });
++            }
++        }
++        return Percent(g_mouseSensitivityPercent);
++    }
++    if (key == "vibration") {
++        if (step != 0) {
++            g_rumbleEnabled = !g_rumbleEnabled;
++            const bool on = g_rumbleEnabled;
++            QueueGameMenuChange([on] {
++                PAD_HLE_SetRumbleEnabled(on);
++                RuntimeConfigFile::SetRumbleEnabled(on);
++                if (!on) {
++                    constexpr std::array<uint32_t, PAD_MAX_CONTROLLERS> stopAll{
++                        PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD,
++                    };
++                    PADControlAllMotors(stopAll.data());
++                }
++            });
++        }
++        return OnOff(g_rumbleEnabled);
++    }
++    return "";
++}
++} // namespace
++
++std::string GameMenuCommand(const std::string& command) noexcept {
++    // "#lk:" op ":" target ":" keys
++    std::string_view rest(command);
++    if (rest.size() < 4) return "";
++    rest.remove_prefix(4);
++    const size_t opEnd = rest.find(':');
++    if (opEnd == std::string_view::npos) return "";
++    const std::string_view op = rest.substr(0, opEnd);
++    rest.remove_prefix(opEnd + 1);
++    const size_t targetEnd = rest.find(':');
++    if (targetEnd == std::string_view::npos) return "";
++    const std::string target(rest.substr(0, targetEnd));
++    rest.remove_prefix(targetEnd + 1);
++    if (op == "quit") {
++        // The title menu's "Quit" (make_fps60_scripts.py), after its fade to black.
++        RT_LOGF("lifeking", "options menu: quit from the title menu\n");
++        QueueGameMenuChange([] { ExitForAuroraWindowClose(); });
++        return "";
++    }
++    const int step = op == "next" ? 1 : op == "prev" ? -1 : 0;
++    try {
++        if (step != 0 && !target.empty()) {
++            GameMenuValue(target, step);
++        }
++        std::string answer;
++        bool first = true;
++        while (true) {
++            const size_t comma = rest.find(',');
++            const std::string key(rest.substr(0, comma));
++            if (!first) answer += "\n\n";
++            first = false;
++            answer += GameMenuValue(key, 0);
++            if (comma == std::string_view::npos) break;
++            rest.remove_prefix(comma + 1);
++        }
++        return answer;
++    } catch (...) {
++        return "";
++    }
++}
++
+ void InitializeRuntimeSettings() noexcept {
+     PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
+     InputBindings::Reload();
+@@ -1627,6 +2326,18 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
 +    GX_HLE_SetFieldOfViewScale(static_cast<float>(g_fieldOfViewPercent) / 100.0f);
 +    LifeKing_HLE_SetMaxDetail(g_maxDetail);
++    LifeKing_HLE_SetCameraMode(g_cameraMode);
++    LifeKing_HLE_SetMouseSensitivity(static_cast<float>(g_mouseSensitivityPercent) / 100.0f);
 +    LifeKing_HLE_SetShadowResolution(g_shadowResolution);
 +    LifeKing_HLE_SetShadowSoftness(g_shadowSoftness);
 +    LifeKing_HLE_SetShadowDistance(g_shadowDistance);
@@ -15486,7 +17340,7 @@ index 6c2083a..96490bc 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2017,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +2369,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -15505,7 +17359,26 @@ index 6c2083a..96490bc 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1727,11 +2092,25 @@ void Draw() noexcept {
+@@ -1680,7 +2397,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+                 g_exitPromptOpen = false;
+             } else if (g_topBarVisible) {
+                 SetTopBarVisible(false);
+-            } else if (!ValveControllerConnected()) {
++            } else if (!ValveControllerConnected() && !IsLifeKingGame()) {
++                // My Life as a King: Esc is the game's Back button (hle/input/pad.cpp); the title
++                // menu's Quit and the window's close button quit.
+                 g_exitPromptOpen = true;
+             }
+             ApplyInputBlockState();
+@@ -1714,6 +2433,7 @@ void ReleaseControllers() noexcept {
+ }
+ 
+ void Draw() noexcept {
++    ApplyGameMenuChanges();
+     // ImGui is only touched on this thread; the render worker replays a frozen copy.
+     ApplyConfiguredMappings();
+     PersistDisplayModeIfChanged();
+@@ -1727,11 +2447,27 @@ void Draw() noexcept {
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();
@@ -15518,6 +17391,8 @@ index 6c2083a..96490bc 100644
 +        SetTopBarVisible(!g_topBarVisible);
 +    }
      ApplyInputBlockState();
++    LifeKing_CameraUpdateMouse();  // does nothing outside the Modern camera of My Life as a King
++    LifeKing_MenuMouseUpdate();    // the wheel in My Life as a King's menus
      DrawStartupScreen();
  }
  

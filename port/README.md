@@ -1,4 +1,4 @@
-# KingLife: My Life as a King PC port (v0.5)
+# KingLife: My Life as a King PC port (v0.8)
 
 A native Windows build of *My Life as a King* (WiiWare, PAL, `WFCP`), made by **static
 recompilation**: the game's PowerPC code is translated to C++ by
@@ -16,7 +16,7 @@ reuses the foreign-game patches of
 [HarvestMoonAnimalParadeRecomp](https://github.com/RodoLy/HarvestMoonAnimalParadeRecomp) (GPL-3.0).
 The decompilation in the rest of this repository keeps its own licence.
 
-## What works (v0.5)
+## What works (v0.8)
 
 - Boots to the title screen, new game, prologue and play.
 - Controls: any pad (Xbox Series, DualSense...) through SDL, keyboard, mouse as the pointer. The
@@ -44,11 +44,41 @@ F10 > Graphics also has (new in v0.5) "Field of view", "Max detail (LOD)" and "U
 slider per UI category, saved in the config and applied at once. A field of view above 100 % can put
 the camera under the ground in some cutscenes.
 
-After v0.5 (not yet in a release): "Shadow resolution", "Shadow distance" and "Soft shadows" for the
-characters' shadows; the game starts on the title screen without the Wii strap screen or the save
-check window; the logo, copyright and title menu keep their 4:3 shape on the 16:9 picture; the
-"Purchase Add-on content" entries are gone (title menu and Chime); talk windows beside a speaker
-point their tail at the speaker at every UI scale.
+New in v0.8 (shadows and title screen were already in the branch after v0.5):
+
+- "Shadow resolution", "Shadow distance" and "Soft shadows" for the characters' shadows. The game
+  starts on the title screen without the Wii strap screen or the save check window; the logo,
+  copyright and title menu keep their 4:3 shape on the 16:9 picture; the "Purchase Add-on content"
+  entries are gone (title menu and Chime); talk windows beside a speaker point their tail at the
+  speaker at every UI scale.
+- **Camera "Original" / "Modern"** (game Options menu, or F10 > Controllers > Camera; saved as
+  `[camera] mode`). Modern: free turn around the king with the mouse (the window holds the mouse
+  while you play; F10 and prompts let it go) or the right stick, look up to the sky, collision with
+  the scenery and the ground, smooth zoom with the wheel or L2 / R2, objects at the sides kept when
+  you look down from far. Cutscenes keep the game's camera. Code: `runtime/src/hle/lifeking_camera.cpp`.
+- **Keyboard and mouse** next to the controller, on port 0 (`ApplyLifeKingKeyboardMouse` in
+  `runtime/src/hle/input/pad.cpp`). Keys by position (AZERTY, QWERTY in brackets): Z Q S D (W A S D)
+  walk, arrows D-pad, Space / Enter / E / left click confirm, Backspace / Esc / right click back,
+  C Chime, Tab top view, A (Q) Start, Left Shift Z, 1 / 2 L / R, J / L and I / K camera. Esc opens
+  the Options while the king walks and is Start in a scene that can be skipped; holding the right
+  button 0.5 s also skips. Mouse in the menus (hover selects, click confirms, wheel moves), on the
+  name keyboard and the building menu arrows (`runtime/src/hle/lifeking_menu_mouse.cpp` with
+  `tools/menu_mouse.nut`, `keyboard_mouse.nut`, `build_menu_mouse.nut`); the top view cursor follows
+  the mouse past the window edge; "Mouse camera speed" in F10 (`[camera] mouse_sensitivity`).
+- **The game's Options menu** holds the F10 settings, in Controls, Display, Interface and Sound
+  (`tools/options_menu.nut` replaces the game's `MenuOption` class in the patched scripts;
+  `runtime/src/hle/lifeking_options.cpp`). View / Create on a pad open it while the king walks.
+- **Controller hot-plug**: SDL's controller detection runs on its own thread, so a pad that connects
+  (Bluetooth or USB) no longer freezes the game for seconds (aurora `lib/gamepad.cpp`).
+- Sideways walking at the same speed as forward (the game's `_xMovementMax` 26 raised to 55, in the
+  data patch).
+- No crash when the Windows audio service is unavailable or restarts: the error handler lets
+  Win32 error codes such as 0x6BA (RPC_S_SERVER_UNAVAILABLE) reach their own handler
+  (`runtime/src/main.cpp`).
+
+The script changes (60 FPS, Options menu, mouse in the menus) are written by
+`tools/make_fps60_scripts.py` from your own game data into `port/lifeking-mod60`, which is never
+committed.
 
 ## Building
 

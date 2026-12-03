@@ -89,6 +89,35 @@ index 3f6a13a..4510516 100644
  /*
   * Asynchronous readback APIs
   *
+diff --git a/include/dolphin/pad.h b/include/dolphin/pad.h
+index 9ea4d3f..2a5b762 100644
+--- a/include/dolphin/pad.h
++++ b/include/dolphin/pad.h
+@@ -249,6 +249,12 @@ BOOL PADIsGCAdapter(u32 port);
+  * Returns the SDL gamepad for the index into the controller map.
+  */
+ struct SDL_Gamepad* PADGetSDLGamepadForIndex(u32 index);
++// False while SDL's controller detection runs on its thread (a pad is being plugged in): SDL gamepad
++// calls would then wait on its joystick lock, so per-frame code skips them until it is true again.
++BOOL PADSDLReady(void);
++// The mouse over the game's picture (the presented picture, without the black bars), -1..1 from
++// left to right and top to bottom; false while the mouse is not over it (or not over the window).
++BOOL PADGetMousePointer(f32* x, f32* y);
+ /* Returns the first native button which is currently pressed */
+ s32 PADGetNativeButtonPressed(u32 port);
+ /* Returns the first native axis which is currently pulled halfway or more */
+diff --git a/lib/aurora.cpp b/lib/aurora.cpp
+index d08aa8d..f27a9df 100644
+--- a/lib/aurora.cpp
++++ b/lib/aurora.cpp
+@@ -437,6 +437,7 @@ const AuroraEvent* update() noexcept {
+     g_initialFrame = false;
+     gamepad::initialize();
+   }
++  gamepad::pump_detection();
+   const auto* events = window::poll_events();
+   gamepad::update();
+   return events;
 diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
 index 0317ace..0b12ae9 100644
 --- a/lib/dolphin/gx/GXAurora.cpp
@@ -194,6 +223,326 @@ index fcbefaf..300105c 100644
                           });
  }
  } // namespace aurora::gx
+diff --git a/lib/dolphin/pad/adapter.cpp b/lib/dolphin/pad/adapter.cpp
+index 87a48c4..fa8e7b5 100644
+--- a/lib/dolphin/pad/adapter.cpp
++++ b/lib/dolphin/pad/adapter.cpp
+@@ -176,6 +176,10 @@ struct PortInputs {
+     inputs.keyboardActive = keyboard.m_mappingsSet;
+     // A port in keyboard mode ignores its controller.
+     auto* controller = inputs.keyboardActive ? nullptr : gamepad::get_controller_for_player(port);
++    // Loading a mapping asks SDL about the pad; while detection holds SDL's lock, wait for it.
++    if (controller != nullptr && !controller->m_mappingLoaded && !gamepad::sdl_ready()) {
++      controller = nullptr;
++    }
+     if (controller != nullptr) {
+       detail::ensure_mapping_loaded(controller);
+       inputs.controller = input::source_for_gamepad(gamepad::get_instance_for_player(port));
+@@ -252,9 +256,7 @@ struct PortInputs {
+ private:
+   static bool has_native_triggers(const gamepad::GameController& controller) {
+     return controller.m_isGameCube ||
+-           (controller.m_controller != nullptr &&
+-            SDL_GetGamepadType(controller.m_controller) == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO &&
+-            controller.m_pid == 0x2073);
++           (controller.m_type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO && controller.m_pid == 0x2073);
+   }
+ 
+   // A native button or an encoded axis direction, with its press threshold.
+diff --git a/lib/dolphin/pad/pad.cpp b/lib/dolphin/pad/pad.cpp
+index 2e9e3a9..92ae328 100644
+--- a/lib/dolphin/pad/pad.cpp
++++ b/lib/dolphin/pad/pad.cpp
+@@ -705,7 +705,7 @@ u32 PADRead(PADStatus* status) {
+ 
+       // Update the LED colors when they exist and the controller is read (which should happen once per frame in most
+       // games)
+-      if (controller->m_hasRgbLed && controller->m_isColorDirty) {
++      if (controller->m_hasRgbLed && controller->m_isColorDirty && aurora::gamepad::sdl_ready()) {
+         SDL_SetGamepadLED(controller->m_controller, controller->m_ledRed, controller->m_ledGreen,
+                           controller->m_ledBlue);
+         controller->m_isColorDirty = false;
+@@ -742,6 +742,10 @@ BOOL PADIsInputCaptured(const u32 port) {
+ }
+ 
+ void PADControlMotor(const u32 chan, const u32 cmd) {
++  // A rumble command waits on SDL's joystick lock while controller detection runs: skip it.
++  if (!aurora::gamepad::sdl_ready()) {
++    return;
++  }
+   const auto controller = aurora::gamepad::get_controller_for_player(chan);
+   if (should_use_device_rumble(chan, controller)) {
+     u16 low = 0;
+@@ -1452,6 +1456,17 @@ BOOL PADIsInputBlocked() {
+ 	return aurora::pad::detail::is_blocked();
+ }
+ 
++BOOL PADSDLReady() { return aurora::gamepad::sdl_ready() ? TRUE : FALSE; }
++
++BOOL PADGetMousePointer(f32* x, f32* y) {
++  float px = 0.f;
++  float py = 0.f;
++  const bool valid = aurora::gamepad::get_mouse_pointer(&px, &py);
++  if (x != nullptr) *x = px;
++  if (y != nullptr) *y = py;
++  return valid ? TRUE : FALSE;
++}
++
+ SDL_Gamepad* PADGetSDLGamepadForIndex(const u32 index) {
+   const auto* ctrl = __PADGetControllerForIndex(index);
+   if (ctrl == nullptr) {
+diff --git a/lib/dolphin/si/si.cpp b/lib/dolphin/si/si.cpp
+index c93ae65..6a38b30 100644
+--- a/lib/dolphin/si/si.cpp
++++ b/lib/dolphin/si/si.cpp
+@@ -9,7 +9,7 @@ uint32_t SIProbe(int32_t chan) {
+     return SI_ERROR_NO_RESPONSE;
+   }
+ 
+-  if (controller->m_isGameCube) {
++  if (controller->m_isGameCube && aurora::gamepad::sdl_ready()) {
+     auto level = SDL_GetJoystickPowerInfo(SDL_GetGamepadJoystick(controller->m_controller), nullptr);
+     if (level == SDL_POWERSTATE_UNKNOWN) {
+       return SI_GC_WAVEBIRD;
+diff --git a/lib/gamepad.cpp b/lib/gamepad.cpp
+index c66e2a4..1137114 100644
+--- a/lib/gamepad.cpp
++++ b/lib/gamepad.cpp
+@@ -11,8 +11,13 @@
+ #include <absl/container/flat_hash_map.h>
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
+ #include <filesystem>
++#include <mutex>
+ #include <string>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -29,7 +34,8 @@ void set_wpad_hooks(void (*update)(), void (*shutdown)()) noexcept {
+ }
+ 
+ void update() noexcept {
+-	if (g_wpadUpdate) {
++	// The emulated Wii Remote reads the pads through SDL; it waits for the detection thread.
++	if (g_wpadUpdate && sdl_ready()) {
+ 		g_wpadUpdate();
+ 	}
+ }
+@@ -423,6 +429,7 @@ SDL_JoystickID add_controller(SDL_JoystickID which) noexcept {
+       return -1;
+     }
+     controller.m_isGameCube = controller.m_vid == 0x057E && controller.m_pid == 0x0337;
++    controller.m_type = SDL_GetGamepadType(ctrl);
+     if (const char* path = SDL_GetGamepadPath(ctrl); path != nullptr) {
+       controller.m_path = path;
+     }
+@@ -484,6 +491,7 @@ bool refresh_controller(SDL_JoystickID instance) noexcept {
+   // The SDL mapping changed underneath us; drop the cached PAD bindings so they
+   // are rebuilt from the new one.
+   it->second.m_mappingLoaded = false;
++  it->second.m_type = SDL_GetGamepadType(it->second.m_controller);
+   ensure_player_index(it->second);
+   apply_port_preferences();
+   return true;
+@@ -511,7 +519,8 @@ bool is_gamecube(Uint32 instance) noexcept {
+ 
+ int32_t player_index(Uint32 instance) noexcept {
+   if (auto it = g_GameControllers.find(instance); it != g_GameControllers.end()) {
+-    const int player = SDL_GetGamepadPlayerIndex(it->second.m_controller);
++    // While the detection thread holds SDL's joystick lock, the port assigned here stands in.
++    const int player = sdl_ready() ? SDL_GetGamepadPlayerIndex(it->second.m_controller) : -1;
+     return player >= 0 ? player : it->second.m_playerIndex;
+   }
+   return -1;
+@@ -543,6 +552,9 @@ bool controller_has_rumble(Uint32 instance) noexcept {
+ 
+ void controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
+                        uint16_t duration_ms) noexcept {
++  if (!sdl_ready()) {
++    return;
++  }
+   if (auto it = g_GameControllers.find(instance); it != g_GameControllers.end()) {
+     // GC Pocket+ has been observed continuing to vibrate after a hard stop;
+     // an ordinary stop cleared it. With GAMECUBE_RUMBLE_BRAKE enabled, SDL
+@@ -586,7 +598,129 @@ void persist_controller_for_player(uint32_t player, const GameController* contro
+   save_port_preferences();
+ }
+ 
++namespace {
++// One SDL_UpdateJoysticks pass at a time, on its own thread. SDL holds its joystick lock for the whole
++// pass, including device enumeration when something was plugged in (DirectInput, XInput and HID
++// enumeration, and opening the new pad: seconds for a Bluetooth pad that is still pairing). Run on the
++// game thread, that froze the game; here the game thread only waits a few milliseconds for it.
++std::mutex g_detectMutex;
++std::condition_variable g_detectCv;
++bool g_detectRequested = false; // guarded by g_detectMutex
++bool g_detectBusy = false;      // guarded by g_detectMutex
++bool g_detectQuit = false;      // guarded by g_detectMutex
++std::thread g_detectThread;
++std::atomic_bool g_sdlReady{true};
++bool g_detectSlowReported = false; // game thread only
++uint64_t g_detectStallStartNs = 0; // game thread only
++// The detection thread keeps its own reference to every gamepad, opened as soon as SDL lists it, so
++// the slow part of opening a pad happens there and SDL_OpenGamepad on the game thread only takes a
++// reference.
++std::vector<std::pair<SDL_JoystickID, SDL_Gamepad*>> g_detectOpened; // detection thread only
++
++constexpr auto kDetectWait = std::chrono::milliseconds(8);
++constexpr uint64_t kDetectSlowNs = 100'000'000;
++
++void detect_open_new_gamepads() {
++  int count = 0;
++  SDL_JoystickID* ids = SDL_GetGamepads(&count);
++  std::vector<SDL_JoystickID> present;
++  for (int i = 0; ids != nullptr && i < count; ++i) {
++    present.push_back(ids[i]);
++    const bool known = std::ranges::any_of(g_detectOpened, [&](const auto& entry) { return entry.first == ids[i]; });
++    if (!known) {
++      if (SDL_Gamepad* gamepad = SDL_OpenGamepad(ids[i])) {
++        g_detectOpened.emplace_back(ids[i], gamepad);
++      }
++    }
++  }
++  SDL_free(ids);
++  std::erase_if(g_detectOpened, [&](const auto& entry) {
++    if (std::ranges::find(present, entry.first) != present.end()) {
++      return false;
++    }
++    SDL_CloseGamepad(entry.second);
++    return true;
++  });
++}
++
++void detect_thread_main() {
++  for (;;) {
++    {
++      std::unique_lock lock{g_detectMutex};
++      g_detectCv.wait(lock, [] { return g_detectRequested || g_detectQuit; });
++      if (g_detectQuit) {
++        break;
++      }
++      g_detectRequested = false;
++    }
++    const uint64_t start = SDL_GetTicksNS();
++    SDL_UpdateJoysticks();
++    detect_open_new_gamepads();
++    const uint64_t elapsed = SDL_GetTicksNS() - start;
++    if (elapsed >= kDetectSlowNs) {
++      Log.info("Controller detection pass took {} ms (the game kept running)", elapsed / 1'000'000);
++    }
++    {
++      std::lock_guard lock{g_detectMutex};
++      g_detectBusy = false;
++    }
++    g_detectCv.notify_all();
++  }
++  for (const auto& [id, gamepad] : g_detectOpened) {
++    SDL_CloseGamepad(gamepad);
++  }
++  g_detectOpened.clear();
++}
++
++void stop_detect_thread() {
++  if (!g_detectThread.joinable()) {
++    return;
++  }
++  {
++    std::lock_guard lock{g_detectMutex};
++    g_detectQuit = true;
++  }
++  g_detectCv.notify_all();
++  g_detectThread.join();
++  g_sdlReady.store(true, std::memory_order_release);
++}
++} // namespace
++
++bool sdl_ready() noexcept { return g_sdlReady.load(std::memory_order_acquire); }
++
++bool pump_detection() noexcept {
++  if (!g_detectThread.joinable()) {
++    return true;
++  }
++  bool ready = false;
++  {
++    std::unique_lock lock{g_detectMutex};
++    if (!g_detectBusy) {
++      g_detectBusy = true;
++      g_detectRequested = true;
++      g_detectCv.notify_all();
++      ready = g_detectCv.wait_for(lock, kDetectWait, [] { return !g_detectBusy; });
++    }
++  }
++  g_sdlReady.store(ready, std::memory_order_release);
++  const uint64_t now = SDL_GetTicksNS();
++  if (!ready) {
++    if (g_detectStallStartNs == 0) {
++      g_detectStallStartNs = now;
++    } else if (!g_detectSlowReported && now - g_detectStallStartNs >= kDetectSlowNs) {
++      g_detectSlowReported = true;
++      Log.info("Controller detection is slow (a pad connecting?); the game keeps running without it");
++    }
++  } else {
++    g_detectStallStartNs = 0;
++  }
++  return ready;
++}
++
+ void initialize() noexcept {
++  // Joysticks are updated by the detection thread (pump_detection), never by SDL_PollEvent on the
++  // game thread.
++  SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+   /* Make sure we initialize everything input related now, this will automatically add all of the connected controllers
+    * as expected */
+   AURORA_ASSERT(SDL_Init(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_SENSOR),
+@@ -599,6 +733,9 @@ void initialize() noexcept {
+     }
+     SDL_free(ids);
+   }
++  if (!g_detectThread.joinable()) {
++    g_detectThread = std::thread(detect_thread_main);
++  }
+ }
+ 
+ struct MouseStatus {
+@@ -637,6 +774,7 @@ void get_mouse_scroll(float* scrollX, float* scrollY) noexcept {
+ 
+ void shutdown() noexcept {
+ 	set_mouse_pointer(0, 0, false);
++  stop_detect_thread();
+ 
+   if (g_wpadShutdown) {
+     g_wpadShutdown();
+diff --git a/lib/gamepad.hpp b/lib/gamepad.hpp
+index ef8bd6d..c0cf264 100644
+--- a/lib/gamepad.hpp
++++ b/lib/gamepad.hpp
+@@ -48,6 +48,8 @@ struct GameController {
+   uint8_t m_ledBlue = 0xFF;
+   bool m_isColorDirty = true;
+   bool m_hasRgbLed = false;
++  // Cached at connect (and on remap) so per-frame code never asks SDL while detection holds its lock.
++  SDL_GamepadType m_type = SDL_GAMEPAD_TYPE_UNKNOWN;
+ };
+ 
+ GameController* get_controller_for_player(uint32_t player) noexcept;
+@@ -68,6 +70,13 @@ void set_device_rumble_intensity(uint16_t low_freq_intensity, uint16_t high_freq
+ uint32_t controller_count() noexcept;
+ void initialize() noexcept;
+ void update() noexcept;
++// SDL's joystick detection (DirectInput/XInput/HID enumeration, opening a Bluetooth pad) runs on its
++// own thread so it never stalls the game. Called once per window update: starts one detection pass
++// and waits a little for it. Returns sdl_ready().
++bool pump_detection() noexcept;
++// True while the detection thread is idle, so SDL gamepad calls on the game thread do not wait on
++// SDL's joystick lock. While it is false, callers keep to cached state.
++bool sdl_ready() noexcept;
+ void set_wpad_hooks(void (*update)(), void (*shutdown)()) noexcept;
+ void persist_controller_for_player(uint32_t player, const GameController* controller) noexcept;
+ extern absl::flat_hash_map<Uint32, GameController> g_GameControllers;
 diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
 index bc295e2..f494620 100644
 --- a/lib/gfx/encoding.cpp
@@ -1170,3 +1519,71 @@ index f3992d2..9683c55 100644
  extern TextureWithSampler g_frameBufferResolved;
  extern TextureWithSampler g_depthBuffer;
  extern TextureWithSampler g_normalBuffer;
+diff --git a/lib/window.cpp b/lib/window.cpp
+index 643a02b..00c1467 100644
+--- a/lib/window.cpp
++++ b/lib/window.cpp
+@@ -526,6 +526,31 @@ void process_event(SDL_Event& event) {
+       .sdl = event,
+   });
+ }
++// Plugging and unplugging is handled once the controller detection thread is idle: opening or
++// closing a pad here while it enumerates devices would wait on SDL's joystick lock for as long as the
++// enumeration takes (gamepad.cpp, pump_detection).
++std::vector<SDL_Event> g_deferredDeviceEvents;
++
++bool is_gamepad_device_event(const SDL_Event& event) noexcept {
++  switch (event.type) {
++  case SDL_EVENT_GAMEPAD_ADDED:
++  case SDL_EVENT_GAMEPAD_REMOVED:
++  case SDL_EVENT_GAMEPAD_REMAPPED:
++  case SDL_EVENT_JOYSTICK_ADDED:
++  case SDL_EVENT_JOYSTICK_REMOVED:
++    return true;
++  default:
++    return false;
++  }
++}
++
++void handle_event(SDL_Event& event) {
++  if (is_gamepad_device_event(event) && (!gamepad::sdl_ready() || !g_deferredDeviceEvents.empty())) {
++    g_deferredDeviceEvents.push_back(event);
++    return;
++  }
++  process_event(event);
++}
+ } // namespace
+ 
+ const AuroraEvent* poll_events() {
+@@ -536,12 +561,18 @@ const AuroraEvent* poll_events() {
+   SDL_Event event;
+   // Clear out the previous scroll values to prevent ghost input
+   gamepad::set_mouse_scroll(0, 0);
++  if (!g_deferredDeviceEvents.empty() && gamepad::sdl_ready()) {
++    auto deferred = std::move(g_deferredDeviceEvents);
++    g_deferredDeviceEvents.clear();
++    for (auto& deferredEvent : deferred) {
++      process_event(deferredEvent);
++    }
++  }
+   if (is_paused()) {
+     ZoneScopedN("SDL_WaitEvent (paused)");
+-    if (SDL_WaitEvent(&event)) {
+-      process_event(event);
+-    } else {
+-      Log.warn("SDL_WaitEvent failed: {}", SDL_GetError());
++    // Joysticks no longer update inside SDL_WaitEvent, so wake up now and then for the detection thread.
++    if (SDL_WaitEventTimeout(&event, 100)) {
++      handle_event(event);
+     }
+   }
+   while (true) {
+@@ -551,7 +582,7 @@ const AuroraEvent* poll_events() {
+       hasEvent = SDL_PollEvent(&event);
+     }
+     if (hasEvent) {
+-      process_event(event);
++      handle_event(event);
+     } else {
+       break;
+     }

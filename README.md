@@ -5,7 +5,7 @@ game from 2008. The port is a **static recompilation**, not an emulator: the gam
 translated to C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and runs on its runtime,
 with rendering through [aurora](https://github.com/encounter/aurora) (Direct3D 12 or Vulkan).
 
-Current version: **0.5** (the changes marked "after v0.5" are in this branch, not yet in a release).
+Current version: **0.8**.
 
 > **No game files are in this repository, and none are distributed.** To build and play KingLife you
 > need your own dump of the game (and of its add-on content, if you want it).
@@ -17,8 +17,38 @@ Current version: **0.5** (the changes marked "after v0.5" are in this branch, no
   launcher away (`LIFEKING_FPS=30`).
 - **Controllers.** Xbox, DualSense and other SDL pads, laid out by position like a Wii Classic
   Controller: right button (Xbox B) confirms, bottom (Xbox A) cancels, left (Xbox X) calls Chime,
-  top (Xbox Y) is the top view. The right stick moves the view the way it is pushed. Keyboard and
-  mouse (as the pointer) work too. F10 opens the settings (bindings, graphics API, resolution...).
+  top (Xbox Y) is the top view. The right stick moves the view the way it is pushed. View / Create
+  opens the Options while the king walks. Controllers can be plugged in or connected (Bluetooth) at
+  any moment: the game does not freeze while a new one is detected (new in v0.8). F10 opens the
+  settings (bindings, graphics API, resolution...).
+- **Keyboard and mouse** (new in v0.8), always on next to the controller, so you can change at any
+  moment. Keys go by position (AZERTY names, QWERTY in brackets):
+
+  | Action | Keys and mouse |
+  | --- | --- |
+  | Walk | Z Q S D (W A S D) |
+  | Confirm (A) | Space, Enter, E, left click |
+  | Back (B) | Backspace, Esc, right click |
+  | Chime | C |
+  | Top view | Tab |
+  | Skip a scene (Start) | A (Q), Esc, or hold the right button 0.5 s |
+  | D-pad | Arrows |
+  | Camera | Mouse (Modern camera), right button + move (Original camera), J / L and I / K |
+  | Zoom | Mouse wheel (Modern camera) |
+  | Z, L, R | Left Shift, 1, 2 (top row) |
+  | Options | Esc while the king walks |
+
+  In the menus the mouse selects the option under it, a click confirms and the wheel goes up and
+  down; this also works on the name keyboard and on the arrows of the building menu. In the top view
+  the cursor follows the mouse without stopping at the window edge. F10 > Controllers has
+  "Mouse camera speed" (10-500 %).
+- **Modern camera** (new in v0.8). Choose "Original" (the game's camera) or "Modern" in the game's
+  Options menu or in F10 > Controllers > Camera. Modern turns freely around the king with the mouse
+  (the window holds the mouse; F10 lets it go) or the right stick, looks up to the sky, does not go
+  through walls or the ground, and zooms with the mouse wheel or L2 / R2. The view is wider when you
+  look down from far, so nothing goes missing at the sides. Cutscenes always use the game's camera.
+- **Options menu with the port's settings** (new in v0.8): the game's own Options menu shows the
+  F10 settings in four groups (Controls, Display, Interface, Sound), applied at once.
 - **16:9 picture** that keeps its shape in any window size or in full screen, with black bars.
 - **Add-on content (DLC).** The 15 packs of the WiiWare DLC, installed from your own dump with
   `port/tools/install_dlc.py`.
@@ -26,14 +56,16 @@ Current version: **0.5** (the changes marked "after v0.5" are in this branch, no
   to keep far models at full detail, and "UI scale": one slider per part of the interface (clock,
   notifications, dialogue, system messages, keyboard, menus, help bar, titles, icons over
   characters, room banner), 50-100 %, each element staying in its corner or centre.
-- **Character shadows** (after v0.5): sharper shadows ("Shadow resolution" up to 8192), shadows
+- **Character shadows** (new in v0.8): sharper shadows ("Shadow resolution" up to 8192), shadows
   that reach further ("Shadow distance" Near / Medium / Far, following the field of view) and
   "Soft shadows" from Off to 10 %, all in F10 > Graphics.
-- **Straight to the title screen** (after v0.5): no Wii strap screen, no "Checking Wii system
+- **Straight to the title screen** (new in v0.8): no Wii strap screen, no "Checking Wii system
   memory" window, the logo and copyright drawn at their 4:3 shape on the 16:9 picture, the title
   menu centred between them, and no "Purchase Add-on content" entry (the Wii Shop is gone; add-on
   content comes from your own dump).
-- Sound, and a native `KingLife.exe` with its own icon.
+- **Fixes in v0.8**: the king walks sideways as fast as forward (the game's sideways limit was half),
+  and the game no longer closes when the Windows audio service stops or restarts (RPC error
+  0x6BA). Sound, and a native `KingLife.exe` with its own icon.
 
 ## What you need
 
@@ -61,7 +93,7 @@ The full steps (WiiCompiled clone and patches, game data layout, build script) a
   [decomp-toolkit](https://github.com/encounter/decomp-toolkit). It is the reference used to name the
   game's functions for the port.
 - `docs/NOTES.md`: the project notes (how the port was made, 60 FPS work, controller, DLC, UI scale,
-  shadows, title screen).
+  shadows, title screen, camera, keyboard and mouse).
 
 ## Licence
 

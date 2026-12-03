@@ -83,6 +83,115 @@ def patch(data: bytearray, label: str) -> None:
             data[at:at + len(repl)] = repl
 
 
+# The rules below change the length of the text, so the script's U8 archive is rebuilt. Each applies
+# to the script files whose name holds its last field (the game's program, ProgramArchlordComp, or its
+# menu system, ProgramSystemComp), and must match there the expected number of times.
+
+# Whole classes replaced by a file of this folder: (first line, first line of the next class, file,
+# expected count, what, script). options_menu.nut: the game's Options menu with the F10 settings
+# (Liara), categories Controls, Display, Interface and Sound; its values come from the runtime
+# (hle/lifeking_options.cpp).
+CLASS_RULES = [
+    (b"class MenuOption extends Menu\r\n", b"class MenuChapterTitle extends MenuSub\r\n", "options_menu.nut", 1,
+     "Options menu with the F10 settings", "ProgramArchlordComp"),
+]
+
+
+def crlf(name: str) -> bytes:
+    return (HERE / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+
+# Texts added to the scripts: (pattern, replacement, expected count, what, script).
+# Title menu: "Quit" under "Options" (Liara). Step 90 fades to black, then asks the runtime to close
+# the game (the "#lk:quit" command of hle/lifeking_options.cpp, through a text box of the options
+# window, which is not shown on the title screen).
+SIZED_RULES = [
+    (b"\t\t\t\t\t_window.addTextSelect( TXT_MENU_TITLE_OPTION, STEP_OPTION );\r\n",
+     b"\t\t\t\t\t_window.addTextSelect( TXT_MENU_TITLE_OPTION, STEP_OPTION );\r\n"
+     b"\t\t\t\t\t_window.addTextSelect( \"Quit\", 90 );\r\n", 2, "Quit in the title menu", "ProgramArchlordComp"),
+    (b"case STEP_OPTION+1:\r\n\t\t\t\t_step = STEP_MENU;\r\n\t\t\t\tbreak;\r\n",
+     b"case STEP_OPTION+1:\r\n\t\t\t\t_step = STEP_MENU;\r\n\t\t\t\tbreak;\r\n"
+     b"\t\t\tcase 90:\r\n\t\t\t\t::CSetFadeColor(0, 0, 0);\r\n\t\t\t\t::CSetFadeOut();\r\n\t\t\t\t_step++;\r\n\t\t\t\tbreak;\r\n"
+     b"\t\t\tcase 91:\r\n\t\t\t\tif( ::CIsFadeActive() ){\r\n\t\t\t\t\tbreak;\r\n\t\t\t\t}\r\n"
+     b"\t\t\t\tMenuTextBox( this, \"opn_btn_tex_02\" ).setText( \"#lk:quit::\" );\r\n\t\t\t\t_step++;\r\n\t\t\t\tbreak;\r\n"
+     b"\t\t\tcase 92:\r\n\t\t\t\tbreak;\r\n", 1, "Quit: fade out, then close the game", "ProgramArchlordComp"),
+    # The mouse in the menus (Liara; menu_mouse.nut, runtime hle/lifeking_menu_mouse.cpp): its functions
+    # before class MenuManager, a call once a frame from MenuManager.updateAction (before the buttons
+    # are read), and every list of options (MenuCursor) noted as it is made.
+    (b"\r\nclass MenuManager\r\n{\r\n",
+     b"\r\n" + crlf("menu_mouse.nut") + b"class MenuManager\r\n{\r\n", 1, "mouse in the menus", "ProgramSystemComp"),
+    (b"\t\t_bActionRepeat = false;\r\n\t\tlocal padAcc = 0.0;\r\n",
+     b"\t\t_bActionRepeat = false;\r\n\t\tlkMenuMouse( this );\r\n\t\tlocal padAcc = 0.0;\r\n", 1,
+     "mouse in the menus: once a frame", "ProgramSystemComp"),
+    # Walking sideways as fast as forward (Liara: Q / D were slower than Z / S): the stick's x reaches 26
+    # of the king's movement, its y 55 (Setting, used by every walking handler).
+    (b"\t_xMovementMax = 26;\r\n\t_yMovementMax = 55;\r\n",
+     b"\t_xMovementMax = 55;\r\n\t_yMovementMax = 55;\r\n", 1,
+     "walking sideways as fast as forward", "ProgramArchlordComp"),
+    # Esc / View / Create while the king walks (Liara): the game's Options menu (every setting there
+    # applies live), the world waiting while it is open (options_menu.nut). The runtime asks through
+    # menu_mouse.nut; "the king walks" goes back to it so that Esc stays Back everywhere else.
+    (b"\t\tif( action==::MENU_ACTION_MINISTER_MENU ){\r\n",
+     b"\t\t::lkWalkingFrames = 3;\r\n"
+     b"\t\tif( ::lkOptionsWanted() && !::menuManager.getRootMenu().isMenuOpen() ){\r\n"
+     b"\t\t\t::lkOptionsInPlay <- true;\r\n"
+     b"\t\t\tMenuOption( ::menuManager, ::menuManager.getRootMenu() );\r\n"
+     b"\t\t\treturn;\r\n"
+     b"\t\t}\r\n"
+     b"\t\tif( action==::MENU_ACTION_MINISTER_MENU ){\r\n", 1,
+     "Options menu in play (Esc, View / Create)", "ProgramArchlordComp"),
+    # The top view (Tab / X, ModeGameViewCity): the mouse moves its cursor too (Liara).
+    (b"\t\t_cursorRot += (subStickX/30.0);\r\n",
+     b"\t\tif ( !_bFollowMode ) {\r\n"
+     b"\t\t\tlocal lkMove = ::lkMouseDelta( ::menuManager._platformMenuManager );\r\n"
+     b"\t\t\tif ( lkMove != null ) {\r\n"
+     b"\t\t\t\txDir += lkMove[0];\r\n"
+     b"\t\t\t\tyDir += lkMove[1];\r\n"
+     b"\t\t\t}\r\n"
+     b"\t\t}\r\n"
+     b"\t\t_cursorRot += (subStickX/30.0);\r\n", 1,
+     "mouse moves the top view's cursor", "ProgramArchlordComp"),
+    # Menus of their own for the mouse (an lkMouse method, see menu_mouse.nut): the name keyboard (a
+    # click on a key or button) and the building menu (a click on the arrows of the building choice).
+    (b"class MenuKeyboard extends Menu\r\n{\r\n",
+     b"class MenuKeyboard extends Menu\r\n{\r\n" + crlf("keyboard_mouse.nut"), 1,
+     "mouse on the name keyboard", "ProgramArchlordComp"),
+    (b"class ArchConstructionTalkMenu extends Menu\r\n{\r\n",
+     b"class ArchConstructionTalkMenu extends Menu\r\n{\r\n" + crlf("build_menu_mouse.nut"), 1,
+     "mouse on the building menu's arrows", "ProgramArchlordComp"),
+    (b"\t\t_arraySelectItem = array(0);\r\n",
+     b"\t\t_arraySelectItem = array(0);\r\n\t\t::lkCursors.append( this.weakref() );\r\n", 1,
+     "mouse in the menus: lists of options", "ProgramSystemComp"),
+]
+
+
+def patch_classes(text: bytes, label: str) -> bytes:
+    for pattern, repl, expected, what, script in SIZED_RULES:
+        if script not in label:
+            continue
+        hits = text.count(pattern)
+        print(f"{hits:5d}  {what}")
+        if hits != expected:
+            sys.exit(f"{label}: expected {expected} matches of {pattern!r}")
+        text = text.replace(pattern, repl)
+    for start, end, name, expected, what, script in CLASS_RULES:
+        if script not in label:
+            continue
+        hits = [m.start() for m in re.finditer(re.escape(start), text)]
+        print(f"{len(hits):5d}  {what}")
+        if len(hits) != expected:
+            sys.exit(f"{label}: expected {expected} matches of {start!r}")
+        repl = crlf(name)
+        for at in reversed(hits):
+            stop = text.index(end, at)
+            text = text[:at] + repl + text[stop:]
+    return text
+
+
+def has_class_rule(text: bytes) -> bool:
+    return any(rule[0] in text for rule in CLASS_RULES + SIZED_RULES)
+
+
 def patch_dlc(src_dir: Path, out_dir: Path) -> None:
     """Patched copies of the DLC contents whose scripts hold the 60 Hz rules; the rest is not copied
     (the runtime falls back to lifeking-data/dlc for a content missing here)."""
@@ -99,12 +208,16 @@ def patch_dlc(src_dir: Path, out_dir: Path) -> None:
                 continue
             packed = blob[:1] == b"\x11"
             text = lz11.decompress(blob) if packed else blob
-            if not any(rule[0] in text for rule in RULES):
+            if not any(rule[0] in text for rule in RULES) and not has_class_rule(text):
                 continue
             print(f"dlc {app.name}{path}")
             text = bytearray(text)
-            patch(text, f"{app.name}{path}")
-            replace[path] = lz11.compress(bytes(text)) if packed else bytes(text)
+            if any(rule[0] in text for rule in RULES):
+                patch(text, f"{app.name}{path}")
+            text = bytes(text)
+            if has_class_rule(text):
+                text = patch_classes(text, f"{app.name}{path}")
+            replace[path] = lz11.compress(text) if packed else text
         if replace:
             (out_dir / app.name).write_bytes(u8pack.rebuild(data, replace))
             print(f"wrote {out_dir / app.name}")
@@ -120,6 +233,13 @@ def main():
         sys.exit(f"no data archive at {src}")
     data = bytearray(src.read_bytes())
     patch(data, src.name)
+    replace = {}
+    for path, blob in u8pack.files(bytes(data)).items():
+        if "/script/" in path and path.endswith(".nut") and has_class_rule(blob):
+            print(f"content 2 {path}")
+            replace[path] = patch_classes(blob, path)
+    if replace:
+        data = bytearray(u8pack.rebuild(bytes(data), replace))
     out = args.out / "content" / "00000002.app"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
