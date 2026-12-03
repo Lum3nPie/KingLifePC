@@ -14,12 +14,14 @@
 # port\Wiicompiled\Launcher\artifacts). Their Mario Kart Wii checks (Test-PinnedFacts, recomp.yml pins
 # of the MKW projects) belong to Build-Installer.ps1, which this script replaces.
 #
-# Usage: pwsh launcher/build/Package-KingLife.ps1 [-Zip] [-WiiCompiled <clone>] [-VcRuntimeDirectory <dir>]
+# Usage: pwsh launcher/build/Package-KingLife.ps1 [-Zip] [-CheckOnly <extracted package>] [-WiiCompiled <clone>] [-VcRuntimeDirectory <dir>]
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$WiiCompiled,
     [string]$VcRuntimeDirectory,
-    [switch]$Zip
+    [switch]$Zip,
+    # Only run the game code/data check on an extracted package folder.
+    [string]$CheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,6 +113,53 @@ function Resolve-VcRuntime([string]$Requested) {
         (Test-Path (Join-Path $_.FullName 'vcruntime140.dll')) -and (Test-Path (Join-Path $_.FullName 'msvcp140.dll'))
     } | Sort-Object FullName -Descending | Select-Object -First 1
     if ($candidate) { return $candidate.FullName } else { return $null }
+}
+
+function Test-PackageClean([string]$Root) {
+    $problems = [Collections.Generic.List[string]]::new()
+    $forbiddenExtensions = @('.dol', '.app', '.tmd', '.tik', '.wad', '.rel', '.arc', '.brres', '.brlyt', '.brlan', '.tpl',
+        '.bnr', '.brsar', '.brstm', '.thp', '.u8', '.szs')
+    # The build's game inputs and outputs (main.dol, translation) live in these workspace folders; game data in the others.
+    $forbiddenWorkspaceFolders = @('Assets', 'generated', 'native-build', 'cpu-probe')
+    $forbiddenDirectories = @('lifeking-data', 'lifeking-mod60', 'build_shards')
+    # SHA-1 of every pinned content of the game and the add-on (launcher\Core\Pins.cs) + main.dol.
+    $pins = [regex]::Matches((Get-Content -LiteralPath (Join-Path $launcherDir 'Core\Pins.cs') -Raw), '"([0-9a-fA-F]{40})"') |
+        ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() }
+    $pinSet = [Collections.Generic.HashSet[string]]::new([string[]]@($pins))
+    $sha1 = [Security.Cryptography.SHA1]::Create()
+    $fileCount = 0
+    foreach ($file in Get-ChildItem -LiteralPath $Root -Recurse -File -Force) {
+        $fileCount++
+        $relative = $file.FullName.Substring($Root.Length + 1)
+        if ($forbiddenExtensions -contains $file.Extension.ToLowerInvariant()) { $problems.Add("game file type: $relative") }
+        $parts = $relative.Split('\')
+        if ($parts.Length -gt 2 -and $parts[0] -eq 'BuildWorkspace' -and $forbiddenWorkspaceFolders -contains $parts[1]) {
+            $problems.Add("game-derived folder: $relative")
+        }
+        foreach ($part in $parts | Select-Object -SkipLast 1) {
+            if ($forbiddenDirectories -contains $part) { $problems.Add("game-derived folder: $relative"); break }
+        }
+        if ($file.Length -gt 0 -and $file.Length -le 64MB -and $pinSet.Count -gt 0) {
+            $stream = [IO.File]::OpenRead($file.FullName)
+            try { $hash = ([BitConverter]::ToString($sha1.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() } finally { $stream.Dispose() }
+            if ($pinSet.Contains($hash)) { $problems.Add("game content (pinned SHA-1): $relative") }
+        }
+    }
+    # Decompiled/translated code would carry the translator's function names (fn_8xxxxxxx).
+    $translated = Get-ChildItem -LiteralPath (Join-Path $Root 'BuildWorkspace') -Recurse -File -Include *.cpp, *.c, *.h, *.inc, *.S |
+        Select-String -Pattern '\bfn_80[0-9A-Fa-f]{6}\(' -List | Select-Object -ExpandProperty Path
+    foreach ($path in @($translated)) { if ($path) { $problems.Add("translated code? $($path.Substring($Root.Length + 1))") } }
+    if ($problems.Count -gt 0) {
+        $problems | ForEach-Object { Write-Host "  $_" }
+        throw "The package holds game code or data ($($problems.Count) problem(s)); nothing was shipped."
+    }
+    Write-Host "  $fileCount files checked, $($pinSet.Count) pinned contents, none found"
+}
+
+if ($CheckOnly) {
+    # Check an extracted copy of the package (for example from the zip) and stop.
+    Test-PackageClean ([IO.Path]::GetFullPath($CheckOnly))
+    return
 }
 
 Assert-File (Join-Path $WiiCompiled 'runtime\CMakeLists.txt') 'WiiCompiled runtime (lifeking branch)'
@@ -233,45 +282,10 @@ if (-not $p) { exit 3 }
     -ExecutionPolicy Bypass -File $gate -Workspace $workspace -Toolkit $toolkit
 if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell rejects the staged precompiled package (exit $LASTEXITCODE)." }
 
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.txt') -Destination $dist
+
 Step '7/8 Checking that the package holds no game code or game data'
-$problems = [Collections.Generic.List[string]]::new()
-$forbiddenExtensions = @('.dol', '.app', '.tmd', '.tik', '.wad', '.rel', '.arc', '.brres', '.brlyt', '.brlan', '.tpl',
-    '.bnr', '.brsar', '.brstm', '.thp', '.u8', '.szs')
-# The build's game inputs and outputs (main.dol, translation) live in these workspace folders; game data in the others.
-$forbiddenWorkspaceFolders = @('Assets', 'generated', 'native-build', 'cpu-probe')
-$forbiddenDirectories = @('lifeking-data', 'lifeking-mod60', 'build_shards')
-# SHA-1 of every pinned content of the game and the add-on (launcher\Core\Pins.cs) + main.dol.
-$pins = [regex]::Matches((Get-Content -LiteralPath (Join-Path $launcherDir 'Core\Pins.cs') -Raw), '"([0-9a-fA-F]{40})"') |
-    ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() }
-$pinSet = [Collections.Generic.HashSet[string]]::new([string[]]@($pins))
-$sha1 = [Security.Cryptography.SHA1]::Create()
-$fileCount = 0
-foreach ($file in Get-ChildItem -LiteralPath $dist -Recurse -File -Force) {
-    $fileCount++
-    $relative = $file.FullName.Substring($dist.Length + 1)
-    if ($forbiddenExtensions -contains $file.Extension.ToLowerInvariant()) { $problems.Add("game file type: $relative") }
-    $parts = $relative.Split('\')
-    if ($parts.Length -gt 2 -and $parts[0] -eq 'BuildWorkspace' -and $forbiddenWorkspaceFolders -contains $parts[1]) {
-        $problems.Add("game-derived folder: $relative")
-    }
-    foreach ($part in $parts | Select-Object -SkipLast 1) {
-        if ($forbiddenDirectories -contains $part) { $problems.Add("game-derived folder: $relative"); break }
-    }
-    if ($file.Length -gt 0 -and $file.Length -le 64MB -and $pinSet.Count -gt 0) {
-        $stream = [IO.File]::OpenRead($file.FullName)
-        try { $hash = ([BitConverter]::ToString($sha1.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() } finally { $stream.Dispose() }
-        if ($pinSet.Contains($hash)) { $problems.Add("game content (pinned SHA-1): $relative") }
-    }
-}
-# Decompiled/translated code would carry the translator's function names (fn_8xxxxxxx).
-$translated = Get-ChildItem -LiteralPath $workspace -Recurse -File -Include *.cpp, *.c, *.h, *.inc, *.S |
-    Select-String -Pattern '\bfn_80[0-9A-Fa-f]{6}\(' -List | Select-Object -ExpandProperty Path
-foreach ($path in @($translated)) { if ($path) { $problems.Add("translated code? $($path.Substring($dist.Length + 1))") } }
-if ($problems.Count -gt 0) {
-    $problems | ForEach-Object { Write-Host "  $_" }
-    throw "The package holds game code or data ($($problems.Count) problem(s)); nothing was shipped."
-}
-Write-Host "  $fileCount files checked, $($pinSet.Count) pinned contents, none found"
+Test-PackageClean $dist
 
 Remove-Item -LiteralPath $work -Recurse -Force
 $bytes = (Get-ChildItem -LiteralPath $dist -Recurse -File | Measure-Object -Property Length -Sum).Sum
