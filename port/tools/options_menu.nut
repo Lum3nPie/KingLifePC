@@ -113,7 +113,7 @@ class MenuOption extends Menu
 				{ label = "Soft shadows", key = "soft", help = "Blurs the edges of the shadows." },
 			],
 			[
-				{ label = "Language", key = "language", help = "Language of the text. It changes when you restart the game." },
+				{ label = "Language", key = "language", help = "English only in KingLife 1.0: the language choice is disabled." },
 				{ label = "Clock", key = "ui0", help = "The clock in the top-left corner, with crystals, gil and happiness." },
 				{ label = "Notifications", key = "ui1", help = "The messages that slide in at the top right." },
 				{ label = "Dialogue", key = "ui2", help = "Speech bubbles and event message windows." },
