@@ -1,44 +1,30 @@
 # KingLife
 
-**KingLife** is a native Windows port of *My Life as a King* (WiiWare, PAL, `WFCPGD`), the city-building
-game from 2008. The port is a **static recompilation**, not an emulator: the game's PowerPC code is
-translated to C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and runs on its runtime,
-with rendering through [aurora](https://github.com/encounter/aurora) (Direct3D 12 or Vulkan).
+**KingLife** is a native Windows port of *My Life as a King* (WiiWare, PAL, title `WFCPGD`), the
+city-building game from 2008. The port is a **static recompilation**, not an emulator: the game's
+PowerPC code is translated to C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and runs on
+its runtime. Rendering goes through [aurora](https://github.com/encounter/aurora) on Dawn
+(Direct3D 12 or Vulkan).
 
-Current version: **1.2**.
+Latest tag: **v1.2**. The version in development is **1.3**. Features marked *(in development)* are
+not yet in the patches of this repository and not in a release.
 
-> **No game files are in this repository, and none are distributed.** To build and play KingLife you
-> need your own dump of the game (and of its add-on content, if you want it).
+> [!IMPORTANT]
+> **No game files are in this repository, and none are distributed.** This includes the game code,
+> the game data, the add-on content and any texture pack made from the game's textures. To build and
+> play KingLife you must use **your own dump** of the game that you own (and of its add-on content,
+> if you want it). The launcher and the build tools make everything on your PC from your dump.
 
 ## Features
 
-- **Frame rate of your choice** (new in v0.9; native 60 FPS since v0.2). F10 and the game's Options
-  menu offer Auto (the highest rate the screen shows), 30 (the original), 60, 90 or 120 FPS, after a
-  restart. Gameplay, animations, cutscenes, effects, menus and music keep their normal speed, without
-  frame interpolation. In v1.1 the title screen ("Press A" blink, fades) and the demo also run at the
-  correct speed above 30 FPS.
-- **Texture packs and texture dumps** (new in v1.1). The port can replace the game's textures with
-  PNG or DDS files (one folder for each pack, one active pack, changed live in F10 > Video >
-  Textures), and it can write the game's textures to PNG files. See
-  [`port/texture-pack.md`](port/texture-pack.md). No texture pack comes with the port. F6 turns the
-  texture pack off and on again (new in v1.2).
-- **Normal maps (test)** (new in v1.2). Buildings, ground, grass and character clothes get relief,
-  lit by the game's sun: F10 > Video > Textures "Normal maps (test)" and one strength for each of
-  the four groups, or F7 for on/off. The maps are `<name>_n.dds` (buildings), `_ng` (ground, roads),
-  `_nv` (grass) and `_nc` (characters) files in the pack; the launcher's pack builder makes them
-  (`port/tools/texpack/make_normal_maps.py`).
-- **Launcher** (new in v1.1, in `launcher/`): it installs KingLife from your own dump (it compiles
-  the game on your PC), adds the DLC, and builds an AI-upscaled texture pack from your own game
-  files ("Texture packs" button). See [`launcher/README.md`](launcher/README.md).
-- **English text.** The game text is English only in v1.2: the language choice is disabled.
-- **Controllers.** Xbox, DualSense and other SDL pads, laid out by position like a Wii Classic
+### Controls
+
+- **Controllers.** Xbox, DualSense and other SDL pads, laid out by position like the Wii Classic
   Controller: right button (Xbox B) confirms, bottom (Xbox A) cancels, left (Xbox X) calls Chime,
-  top (Xbox Y) is the top view. The right stick moves the view the way it is pushed. View / Create
-  opens the Options while the king walks. Controllers can be plugged in or connected (Bluetooth) at
-  any moment: the game does not freeze while a new one is detected (new in v0.8). F10 opens the
-  settings (bindings, graphics API, resolution...).
-- **Keyboard and mouse** (new in v0.8), always on next to the controller, so you can change at any
-  moment. Keys go by position (AZERTY names, QWERTY in brackets):
+  top (Xbox Y) opens the top view. The right stick moves the camera. You can connect a controller
+  (USB or Bluetooth) at any time; the game does not freeze while it finds the new pad.
+- **Keyboard and mouse**, always on next to the controller. Keys go by position (AZERTY names,
+  QWERTY in brackets):
 
   | Action | Keys and mouse |
   | --- | --- |
@@ -54,62 +40,117 @@ Current version: **1.2**.
   | Z, L, R | Left Shift, 1, 2 (top row) |
   | Options | Esc while the king walks |
 
-  In the menus the mouse selects the option under it, a click confirms and the wheel goes up and
-  down; this also works on the name keyboard and on the arrows of the building menu. In the top view
-  the cursor follows the mouse without stopping at the window edge. F10 > Controllers has
-  "Mouse camera speed" (10-500 %).
-- **Modern camera** (new in v0.8). Choose "Original" (the game's camera) or "Modern" in the game's
-  Options menu or in F10 > Controllers > Camera. Modern turns freely around the king with the mouse
-  (the window holds the mouse; F10 lets it go) or the right stick, looks up to the sky, does not go
-  through walls or the ground, and zooms with the mouse wheel or L2 / R2. The view is wider when you
-  look down from far, so nothing goes missing at the sides. Cutscenes always use the game's camera.
-- **Options menu with the port's settings** (new in v0.8): the game's own Options menu shows the
-  F10 settings in four groups (Controls, Display, Interface, Sound), applied at once.
-- **16:9 picture** that keeps its shape in any window size or in full screen, with black bars.
-- **Add-on content (DLC).** The 15 packs of the WiiWare DLC, installed from your own dump with
-  `port/tools/install_dlc.py`.
-- **Display settings in F10 > Graphics** (new in v0.5): field of view (75-150 %), "Max detail (LOD)"
-  to keep far models at full detail, and "UI scale": one slider per part of the interface (clock,
-  notifications, dialogue, system messages, keyboard, menus, help bar, titles, icons over
-  characters, room banner), 50-100 %, each element staying in its corner or centre.
-- **Character shadows** (new in v0.8): sharper shadows ("Shadow resolution" up to 8192), shadows
-  that reach further ("Shadow distance" Near / Medium / Far, following the field of view) and
-  "Soft shadows" from Off to 10 %, all in F10 > Graphics.
-- **Straight to the title screen** (new in v0.8): no Wii strap screen, no "Checking Wii system
-  memory" window, the logo and copyright drawn at their 4:3 shape on the 16:9 picture, the title
-  menu centred between them, and no "Purchase Add-on content" entry (the Wii Shop is gone; add-on
-  content comes from your own dump).
-- **Fixes in v0.8**: the king walks sideways as fast as forward (the game's sideways limit was half),
-  and the game no longer closes when the Windows audio service stops or restarts (RPC error
-  0x6BA). Sound, and a native `KingLife.exe` with its own icon.
+- **Mouse in the menus.** The option under the mouse is selected, a click confirms and the wheel
+  scrolls. This also works on the name keyboard and on the arrows of the building menu. In the top
+  view the cursor follows the mouse.
+- **Modern camera.** "Original" (the game's camera) or "Modern": it turns freely around the king
+  with the mouse or the right stick, does not go through walls or the ground, and zooms with the
+  mouse wheel or L2 / R2. Cutscenes always use the game's camera.
+
+### Picture and performance
+
+- **16:9 picture** that keeps its shape in any window size or in full screen (black bars). The title
+  screen logo and copyright keep their 4:3 shape.
+- **Native 60 to 120 FPS.** Frame rate Auto (the refresh rate of your display), 30 (the original),
+  60, 90 or 120 FPS, applied at the next start. Gameplay, animations, cutscenes, effects, menus and
+  music keep their normal speed. There is no frame interpolation.
+- **Field of view** (75-150 %), **max detail (LOD)** for far models, and **character shadows** with
+  higher resolution (up to 8192), longer reach and soft edges.
+- **Picture settings** *(in development)*: gamma, contrast and saturation, in SDR and HDR, with every
+  graphics API. At the default values the picture does not change.
+- **HDR output (test)** *(in development)*: HDR10 (PQ, Rec.2020, 10-bit) or scRGB, with peak
+  brightness, paper white and highlight expansion. Off, On, or Auto (on when Windows HDR is on). HDR
+  needs the Direct3D 12 graphics API; with Vulkan the picture stays SDR.
+- **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
+  start) and SSAO with strength, radius and softness. Menus and text are not darkened.
+- **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
+  "Storybook" look (pencil lines, hatching, paper, watercolour) and custom presets. F8 turns it on
+  and off. Menus and text boxes can stay as they are.
+
+### Textures
+
+- **Texture packs.** The port can replace the game's textures with PNG or DDS files (one folder for
+  each pack, one active pack, changed live), and it can dump the game's textures to PNG files.
+  F6 turns the active pack off and on. See [`port/texture-pack.md`](port/texture-pack.md).
+- **Pack builder.** The launcher's "Texture packs" window makes an AI-upscaled pack from **your own**
+  game files, on your PC. The upscaler is downloaded on your PC when you start a build.
+- **Normal maps (test).** Buildings, ground, roads, grass and character clothes get relief, lit by
+  the game's sun. One strength for each group; F7 turns them on and off. The pack builder makes the
+  maps (`port/tools/texpack/make_normal_maps.py`).
+
+### Game content and text
+
+- **Add-on content (DLC).** The 15 packs of the WiiWare add-on content, installed from your own
+  dump (launcher, or `port/tools/install_dlc.py`). The Wii Shop entries are removed from the menus.
+- **Language selection** *(in development)*: English, plus every text pack that is installed, in F10
+  and in the game's Options menu (applied at the next start). Text packs are made by
+  `port/tools/make_lang_packs.py` from translated text tables.
+- **French translation** *(in development)*: a French translation of the game text (gameplay and
+  story) is in progress. Its text pack is not in this repository yet, and the launcher does not
+  install text packs yet.
+- **Straight to the title screen**: no Wii strap screen and no "Checking Wii system memory" window.
+
+### Settings and extras
+
+- **F10 settings window.** Pages: Display, Picture, World and shadows, Textures, Cel shading,
+  Controls, Audio, Interface and Debug. It has the key bindings, resolution, graphics API, frame
+  rate, the size of the F10 window itself, and a **UI scale** for each part of the game's interface
+  (clock, dialogue, menus, help bar...), with each element kept in its corner. Settings are saved in
+  `Config.toml`.
+- **The game's Options menu** also shows the port's settings, in four groups (Controls, Display,
+  Interface, Sound).
+- **Discord status** *(in development)*: shows the chapter and the day of your game (for example
+  "Chapter 2 / Day 37"), or "On the title screen". It talks only to the Discord app on your PC (no
+  account, no token, nothing else on the network). F10 > Interface > Discord, or `[discord] enabled`
+  in `Config.toml`, turns it off.
+- **Launcher** (in [`launcher/`](launcher/README.md)). It checks your dump (a `.wad` or extracted
+  contents of the PAL title, version 1), translates and compiles `KingLife.exe` **on your PC**,
+  installs the game in portable mode, adds or removes the add-on content, edits the settings and
+  builds texture packs. Interface in English and French. The launcher package holds no game code and
+  no game data.
 
 ## What you need
 
 - Windows (x64).
 - Your own decrypted dump of the WiiWare title `00010001-57464350` (contents `00000000.app` to
-  `00000009.app`). The DLC (`00010005-77464350`) is optional.
-- To build: .NET 8 SDK, CMake 3.25 or later, Ninja, LLVM-MinGW (clang) and Python 3.
+  `00000009.app`), or its `.wad`. The add-on content (`00010005-77464350`) is optional.
+- To build without the launcher: .NET 8 SDK, CMake 3.25 or later, Ninja, LLVM-MinGW (clang) and
+  Python 3.
 
 ## Building and playing
 
-The full steps (WiiCompiled clone and patches, game data layout, build script) are in
+**With the launcher** (recommended): see [`launcher/README.md`](launcher/README.md).
+
+**By hand**: the full steps (WiiCompiled clone and patches, game data layout, build script) are in
 [`port/README.md`](port/README.md). In short:
 
 1. Clone WiiCompiled into `port/Wiicompiled` at the pinned commit and apply `port/patches/`.
 2. Put your decrypted contents in `port/lifeking-data/content/` and extract the game data.
 3. Run `pwsh port/tools/build.ps1`. It builds `KingLife.exe` in
-   `port/Wiicompiled/build/lifeking-native` and makes the 60 FPS data patch from your own files.
-4. Optional: `python port/tools/install_dlc.py <folder with your DLC contents>`.
+   `port/Wiicompiled/build/lifeking-native` and makes the data patch (frame rate, menus) from your
+   own files.
+4. Optional: `python port/tools/install_dlc.py <folder with your add-on contents>`.
 5. Start `KingLife.exe` from its folder.
 
 ## Repository layout
 
-- `port/`: the PC port (WiiCompiled patches, recompiler project, build and data tools).
+- `port/`: the PC port (WiiCompiled and aurora patches, recompiler project, build, data and texture
+  tools).
+- `launcher/`: the launcher and installer (C#, .NET 8).
 - `config/`, `src/`, `include/`: a decompilation of the game, built with
-  [decomp-toolkit](https://github.com/encounter/decomp-toolkit). It is the reference used to name the
+  [decomp-toolkit](https://github.com/encounter/decomp-toolkit). It is the reference that names the
   game's functions for the port.
-- `docs/NOTES.md`: the project notes (how the port was made, 60 FPS work, controller, DLC, UI scale,
-  shadows, title screen, camera, keyboard and mouse).
+- `docs/NOTES.md`: the project notes (how the port was made, and how each feature works).
+
+## Legal
+
+- This repository contains **no** game code, game data, add-on content, or texture packs or other
+  files derived from them. Do not open issues or pull requests that contain them.
+- You must provide your own dump of a copy of the game that you own. The launcher and the tools make
+  the game files, the patched data and the texture packs on your PC, from your dump, for your own use.
+  Do not share these files.
+- *My Life as a King* and its content belong to their rights holders. This project is not affiliated
+  with them, nor endorsed by them.
 
 ## Licence
 
@@ -118,7 +159,6 @@ Everything under `port/` is **GPL-3.0** (see `port/LICENSE`), because it patches
 [HarvestMoonAnimalParadeRecomp](https://github.com/RodoLy/HarvestMoonAnimalParadeRecomp) (GPL-3.0).
 The rest of the repository comes from
 [dtk-template](https://github.com/encounter/dtk-template) and keeps its CC0 licence (`LICENSE`).
-*My Life as a King* belongs to its rights holders. This project is not affiliated with them.
 
 ## Credits
 
