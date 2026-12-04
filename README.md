@@ -5,7 +5,7 @@ game from 2008. The port is a **static recompilation**, not an emulator: the gam
 translated to C++ by [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and runs on its runtime,
 with rendering through [aurora](https://github.com/encounter/aurora) (Direct3D 12 or Vulkan).
 
-Current version: **1.1**.
+Current version: **1.2**.
 
 > **No game files are in this repository, and none are distributed.** To build and play KingLife you
 > need your own dump of the game (and of its add-on content, if you want it).
@@ -20,11 +20,17 @@ Current version: **1.1**.
 - **Texture packs and texture dumps** (new in v1.1). The port can replace the game's textures with
   PNG or DDS files (one folder for each pack, one active pack, changed live in F10 > Video >
   Textures), and it can write the game's textures to PNG files. See
-  [`port/texture-pack.md`](port/texture-pack.md). No texture pack comes with the port.
+  [`port/texture-pack.md`](port/texture-pack.md). No texture pack comes with the port. F6 turns the
+  texture pack off and on again (new in v1.2).
+- **Normal maps (test)** (new in v1.2). Buildings, ground, grass and character clothes get relief,
+  lit by the game's sun: F10 > Video > Textures "Normal maps (test)" and one strength for each of
+  the four groups, or F7 for on/off. The maps are `<name>_n.dds` (buildings), `_ng` (ground, roads),
+  `_nv` (grass) and `_nc` (characters) files in the pack; the launcher's pack builder makes them
+  (`port/tools/texpack/make_normal_maps.py`).
 - **Launcher** (new in v1.1, in `launcher/`): it installs KingLife from your own dump (it compiles
   the game on your PC), adds the DLC, and builds an AI-upscaled texture pack from your own game
   files ("Texture packs" button). See [`launcher/README.md`](launcher/README.md).
-- **English text.** The game text is English only in v1.1: the language choice is disabled.
+- **English text.** The game text is English only in v1.2: the language choice is disabled.
 - **Controllers.** Xbox, DualSense and other SDL pads, laid out by position like a Wii Classic
   Controller: right button (Xbox B) confirms, bottom (Xbox A) cancels, left (Xbox X) calls Chime,
   top (Xbox Y) is the top view. The right stick moves the view the way it is pushed. View / Create

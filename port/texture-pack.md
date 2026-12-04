@@ -150,3 +150,28 @@ All keys are in `[video]`.
   textures show at the same time.
 - Very large packs on graphics cards with little memory: set `texture_pack_budget_mb` lower,
   or use DDS with BC compression.
+
+## Normal maps (test)
+
+A pack can give a texture a normal map: put `<name>_n.png` or `<name>_n.dds` next to `<name>.png`
+or `<name>.dds`. The game lights it with the sun (the same sun direction as the character shadows,
+which turns with the time of day). Only textures that have a `_n` file get it, so make them for
+the surfaces that need relief. The suffix gives the group, and each group has its own strength:
+`_n` buildings, `_ng` ground and roads, `_nv` grass and plants, `_nc` characters (clothes, armour).
+
+- Format: x to the right, y down the image (DirectX style, "Y-"). Only red and green are read, so
+  `BC5_UNORM` DDS with all mip levels is the best choice. Do not use an sRGB format.
+- The port does not apply normal maps to menus and text, to effects that do not write depth, or
+  to the shadow pass.
+- F10 > Video: "Normal maps (test)" on/off, and "Buildings", "Ground", "Grass" and "Characters"
+  strength, 0-200 %. In Config.toml: `[video] normal_maps = true`, `normal_map_strength`,
+  `normal_map_ground_strength`, `normal_map_grass_strength`, `normal_map_character_strength`
+  (100 each).
+- Keys: F6 turns the texture pack off and back on (not saved, to compare), F7 turns normal maps
+  off and on (saved).
+- `port/tools/texpack/make_normal_maps.py <pack>.work <pack dir>... --texconv <texconv.exe>` makes
+  test maps from the upscaled albedo for the terrain, grass and building textures of
+  `buildings.brres` and for the character models (skin and faces are found by their colour and
+  kept flat, eyes included). Height comes from the
+  brightness, but along large dark/light steps (dark beams) a joint is used, so no side looks
+  sunken (a guess, not a scan).

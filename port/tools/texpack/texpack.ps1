@@ -22,6 +22,7 @@ param(
     [switch]$All,
     [string]$Only = '',
     [switch]$Clean,
+    [switch]$NoNormalMaps,         # leave out the terrain and building normal maps (<name>_n.dds)
     [switch]$KitOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -125,6 +126,18 @@ try {
     $ErrorActionPreference = 'Stop'
     $LASTEXITCODE = $code
     if ($LASTEXITCODE) { throw "the builder stopped with exit code $LASTEXITCODE" }
+    if (-not $NoNormalMaps) {
+        # Normal maps for terrain and buildings (<name>_n.dds), lit by the sun in the game
+        # (F10 > Video > Normal maps, F7), made from the upscaled textures in <pack>.work.
+        Write-Log 'making normal maps for terrain and buildings'
+        $normalScript = Join-Path $PSScriptRoot 'make_normal_maps.py'
+        $work = Join-Path $Packs ($Name + '.work')
+        $ErrorActionPreference = 'Continue'
+        & $python -E -s $normalScript $work $pack --texconv $texconv 2>&1 | ForEach-Object { Write-Log "$_" }
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code) { throw "the normal map step stopped with exit code $code" }
+    }
     Write-Log 'BUILD OK'
 } catch {
     Write-Log "ERROR: $($_.Exception.Message)"

@@ -19,7 +19,7 @@ internal sealed class InstallRequest
 
 internal static class Installer
 {
-    public const string Version = "1.1";
+    public const string Version = "1.2";
 
     // Contents 2 to 8 are U8 archives whose files make the game's DVD tree (the game also opens content
     // 2 through ES for its scripts). On a name used twice, the first archive wins (as in the dev setup).

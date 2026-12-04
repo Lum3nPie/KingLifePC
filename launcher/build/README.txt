@@ -1,4 +1,4 @@
-KingLife 1.1
+KingLife 1.2
 ============
 
 English

@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>KingLife Launcher</AssemblyName>
     <RootNamespace>KingLife.Launcher</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>KingLife</Product>
     <Description>KingLife launcher and installer</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>

@@ -17,7 +17,7 @@ internal static class Strings
 
     private static readonly Dictionary<string, string> En = new()
     {
-        ["app_title"] = "KingLife 1.1",
+        ["app_title"] = "KingLife 1.2",
         ["ui_language"] = "Language",
         ["setup_intro"] = "KingLife needs your own copy of My Life as a King (WiiWare, PAL version). Select a WAD file or a folder of extracted WAD contents. The launcher checks it, compiles the game on this PC and installs it.",
         ["dump_label"] = "Game: WAD file or extracted WAD folder",
@@ -130,7 +130,7 @@ internal static class Strings
 
     private static readonly Dictionary<string, string> Fr = new()
     {
-        ["app_title"] = "KingLife 1.1",
+        ["app_title"] = "KingLife 1.2",
         ["ui_language"] = "Langue",
         ["setup_intro"] = "KingLife a besoin de votre propre copie de My Life as a King (WiiWare, version PAL). Choisissez un fichier WAD ou un dossier de WAD extrait. Le lanceur le vérifie, compile le jeu sur ce PC et l'installe.",
         ["dump_label"] = "Jeu : fichier WAD ou dossier de WAD extrait",

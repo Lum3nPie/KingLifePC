@@ -1232,10 +1232,10 @@ index 0000000..15ca9df
 +
 +} // namespace HangWatch
 diff --git a/runtime/include/hle_stubs.h b/runtime/include/hle_stubs.h
-index e3ba175..2b5bca9 100644
+index e3ba175..258804b 100644
 --- a/runtime/include/hle_stubs.h
 +++ b/runtime/include/hle_stubs.h
-@@ -17,7 +17,67 @@ void VI_HLE_WaitForNextRetracePoll();
+@@ -17,7 +17,72 @@ void VI_HLE_WaitForNextRetracePoll();
  // for the GXCopyDisp producer path and false for retrace-context presents.
  void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace);
  bool VI_HLE_IsAdvancingRetrace();
@@ -1274,6 +1274,11 @@ index e3ba175..2b5bca9 100644
 +// map in pixels (0 = the picture's own scale) and how soft its edges are, 0-100 (0 = hard). Live.
 +void LifeKing_HLE_SetShadowResolution(int pixels);
 +void LifeKing_HLE_SetShadowSoftness(float percent);
++// Texture pack normal maps lit by the sun (lifeking_normal_maps.cpp): on/off and strengths in percent
++// (buildings "_n", ground "_ng", grass "_nv", characters "_nc" maps).
++void LifeKing_HLE_SetNormalMaps(bool enabled, const float strengthPercent[4]);
++// Each frame, from the shadow light set-up (r3 of 0x800B2070, the shadow map): the sun for aurora.
++void LifeKing_NormalMapsFrame(uint32_t map);
 +// How far the character shadows reach (F10 Shadow distance, lifeking_shadows.cpp): 0 near (the game's
 +// own square), 1 medium (3 times larger), 2 far (6 times). Live.
 +void LifeKing_HLE_SetShadowDistance(int level);
@@ -1303,7 +1308,7 @@ index e3ba175..2b5bca9 100644
  void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros);
  void Audio_HLE_Poll(CpuContext* ctx);
  // Deferred twin of Audio_HLE_Poll for the long host waits that already service
-@@ -47,3 +107,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
+@@ -47,3 +112,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
  #define PPC_NATIVE_OVERRIDE_VOID(addr_hex, name, arg_list, call_list) \
      [[maybe_unused]] static void native_signature_##addr_hex arg_list { name call_list; } \
      REGISTER_NATIVE_FUNCTION(0x##addr_hex, name)
@@ -1328,7 +1333,7 @@ index e3ba175..2b5bca9 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..8aef929
+index 0000000..1b9bc95
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,10 @@
@@ -1336,7 +1341,7 @@ index 0000000..8aef929
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "1.1"
++#define LIFEKING_VERSION "1.2"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 +
 +// KingLife 1.0: the game text is English only. The language choice (F10, Options > Interface) is
@@ -1408,7 +1413,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..d2c9a72 100644
+index ea5a12b..c2784f7 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -20,6 +20,7 @@
@@ -1429,7 +1434,7 @@ index ea5a12b..d2c9a72 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -50,7 +54,42 @@ struct RuntimeUserConfig {
+@@ -50,7 +54,49 @@ struct RuntimeUserConfig {
      std::optional<bool> disableCopyFilter;
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
@@ -1450,6 +1455,13 @@ index ea5a12b..d2c9a72 100644
 +    // [video] shadow_distance: how far the character shadows reach, "near" (the game's own), "medium"
 +    // or "far" (My Life as a King, lifeking_shadows.cpp).
 +    std::optional<std::string> shadowDistance;
++    // [video] normal_maps, normal_map_strength: texture pack normal maps ("<name>_n.png|dds") lit by
++    // the sun, on terrain and buildings, and their strength in percent, 0-200 (lifeking_normal_maps.cpp).
++    std::optional<bool> normalMaps;
++    std::optional<float> normalMapStrength;
++    std::optional<float> normalMapGroundStrength;     // [video] normal_map_ground_strength ("_ng" maps)
++    std::optional<float> normalMapGrassStrength;      // [video] normal_map_grass_strength ("_nv" maps)
++    std::optional<float> normalMapCharacterStrength;  // [video] normal_map_character_strength ("_nc" maps)
 +    // [camera] mode: "original" (the game's camera) or "modern" (free camera around the king in play,
 +    // My Life as a King, lifeking_camera.cpp).
 +    std::optional<std::string> cameraMode;
@@ -1472,7 +1484,7 @@ index ea5a12b..d2c9a72 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,11 +125,20 @@ struct RuntimeUserConfig {
+@@ -86,11 +132,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1493,7 +1505,7 @@ index ea5a12b..d2c9a72 100644
      // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
      std::optional<bool> motionTrick;
      std::optional<int32_t> motionTrickSensitivity;
-@@ -139,13 +187,37 @@ inline std::string Trim(std::string_view text) {
+@@ -139,13 +194,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1532,7 +1544,7 @@ index ea5a12b..d2c9a72 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +240,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +247,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1541,7 +1553,7 @@ index ea5a12b..d2c9a72 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +259,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +266,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1555,7 +1567,7 @@ index ea5a12b..d2c9a72 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -290,14 +369,26 @@ inline void EnsureConfigFile() {
+@@ -290,14 +376,34 @@ inline void EnsureConfigFile() {
                "gx_worker = true\n"
                "disable_copy_filter = true\n"
                "show_fps = true\n"
@@ -1582,6 +1594,14 @@ index ea5a12b..d2c9a72 100644
 +              "texture_pack = \"\"\n"
 +              "texture_dumps = false\n"
 +              "texture_pack_budget_mb = 0\n"
++              "# Normal maps of the texture pack (<name>_n.png or .dds next to\n"
++              "# <name>), lit by the sun, on terrain and buildings only. Strength\n"
++              "# in percent, 0-200. Both can be changed live in F10 > Video.\n"
++              "normal_maps = true\n"
++              "normal_map_strength = 100\n"
++              "normal_map_ground_strength = 100\n"
++              "normal_map_grass_strength = 100\n"
++              "normal_map_character_strength = 100\n"
 +              "texture_replacements = false\n\n"
 +              "[console]\n"
 +              "# The language the console reports to the game: english, spanish, french,\n"
@@ -1590,7 +1610,7 @@ index ea5a12b..d2c9a72 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -400,6 +491,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +506,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      }
  
      config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
@@ -1598,7 +1618,7 @@ index ea5a12b..d2c9a72 100644
      config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
      if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
          config.motionTrickSensitivity = *value;
-@@ -439,6 +531,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +546,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1609,7 +1629,7 @@ index ea5a12b..d2c9a72 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,8 +560,68 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,8 +575,73 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1617,6 +1637,11 @@ index ea5a12b..d2c9a72 100644
 +    config.shadowResolution = FindConfigValue<int64_t>(document, "video", "shadow_resolution");
 +    config.shadowSoftness = FindConfigFloat(document, "video", "shadow_softness");
 +    config.shadowDistance = FindConfigValue<std::string>(document, "video", "shadow_distance");
++    config.normalMaps = FindConfigValue<bool>(document, "video", "normal_maps");
++    config.normalMapStrength = FindConfigFloat(document, "video", "normal_map_strength");
++    config.normalMapGroundStrength = FindConfigFloat(document, "video", "normal_map_ground_strength");
++    config.normalMapGrassStrength = FindConfigFloat(document, "video", "normal_map_grass_strength");
++    config.normalMapCharacterStrength = FindConfigFloat(document, "video", "normal_map_character_strength");
 +    config.cameraMode = FindConfigValue<std::string>(document, "camera", "mode");
 +    config.gameFps = FindConfigValue<int64_t>(document, "video", "game_fps");
 +    config.mouseSensitivity = FindConfigFloat(document, "camera", "mouse_sensitivity");
@@ -1678,7 +1703,7 @@ index ea5a12b..d2c9a72 100644
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
          value && (*value & ~0x10u) == 0) {
          config.disabledPostProcessingPaths = *value & 0x10u;
-@@ -618,6 +774,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +794,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1693,7 +1718,7 @@ index ea5a12b..d2c9a72 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +829,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +849,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1708,7 +1733,7 @@ index ea5a12b..d2c9a72 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +852,115 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +872,148 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -1816,6 +1841,39 @@ index ea5a12b..d2c9a72 100644
 +    return WriteSetting("video", "shadow_softness", formatted.str());
 +}
 +
++inline bool SetNormalMaps(bool value) {
++    Mutable().normalMaps = value;
++    return WriteSetting("video", "normal_maps", value ? "true" : "false");
++}
++
++inline bool SetNormalMapStrength(float value) {
++    Mutable().normalMapStrength = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("video", "normal_map_strength", formatted.str());
++}
++
++inline bool SetNormalMapGroundStrength(float value) {
++    Mutable().normalMapGroundStrength = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("video", "normal_map_ground_strength", formatted.str());
++}
++
++inline bool SetNormalMapGrassStrength(float value) {
++    Mutable().normalMapGrassStrength = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("video", "normal_map_grass_strength", formatted.str());
++}
++
++inline bool SetNormalMapCharacterStrength(float value) {
++    Mutable().normalMapCharacterStrength = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("video", "normal_map_character_strength", formatted.str());
++}
++
 +inline bool SetMaxDetail(bool value) {
 +    Mutable().maxDetail = value;
 +    return WriteSetting("video", "max_detail", value ? "true" : "false");
@@ -1824,7 +1882,7 @@ index ea5a12b..d2c9a72 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -719,6 +995,20 @@ inline bool SetRumbleEnabled(bool value) {
+@@ -719,6 +1048,20 @@ inline bool SetRumbleEnabled(bool value) {
      return WriteSetting("controller", "rumble", value ? "true" : "false");
  }
  
@@ -1845,7 +1903,7 @@ index ea5a12b..d2c9a72 100644
  inline bool MotionTrickEnabled(bool fallback = false) {
      return Get().motionTrick.value_or(fallback);
  }
-@@ -848,6 +1138,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1191,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1856,7 +1914,7 @@ index ea5a12b..d2c9a72 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1273,124 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1326,146 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -1964,6 +2022,28 @@ index ea5a12b..d2c9a72 100644
 +    return std::string(fallback);
 +}
 +
++inline bool NormalMaps(bool fallback = true) { return Get().normalMaps.value_or(fallback); }
++
++inline float NormalMapStrength(float fallback = 100.0f) {
++    const float value = Get().normalMapStrength.value_or(fallback);
++    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : fallback;
++}
++
++inline float NormalMapGroundStrength(float fallback = 100.0f) {
++    const float value = Get().normalMapGroundStrength.value_or(fallback);
++    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : fallback;
++}
++
++inline float NormalMapGrassStrength(float fallback = 100.0f) {
++    const float value = Get().normalMapGrassStrength.value_or(fallback);
++    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : fallback;
++}
++
++inline float NormalMapCharacterStrength(float fallback = 100.0f) {
++    const float value = Get().normalMapCharacterStrength.value_or(fallback);
++    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : fallback;
++}
++
 +inline float ShadowSoftness(float fallback = 0.0f) {
 +    const float value = Get().shadowSoftness.value_or(fallback);
 +    return std::isfinite(value) ? std::clamp(value, 0.0f, 10.0f) : 0.0f;
@@ -1981,7 +2061,7 @@ index ea5a12b..d2c9a72 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -993,6 +1401,31 @@ inline bool TextureDumps(bool fallback = false) {
+@@ -993,6 +1476,31 @@ inline bool TextureDumps(bool fallback = false) {
      return Get().textureDumps.value_or(fallback);
  }
  
@@ -2013,7 +2093,7 @@ index ea5a12b..d2c9a72 100644
  inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
      return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
  }
-@@ -1036,7 +1469,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +1544,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -2034,7 +2114,7 @@ index ea5a12b..d2c9a72 100644
  }
  
  /// The canonical Retro Rewind installation the frontend owns, or "" when none is recorded.
-@@ -1102,6 +1547,9 @@ inline void LogLoadedConfig() {
+@@ -1102,6 +1622,9 @@ inline void LogLoadedConfig() {
              if (config.textureDumps) {
                  std::cout << " texture_dumps=" << (*config.textureDumps ? "true" : "false");
              }
@@ -13385,6 +13465,110 @@ index 0000000..524483d
 +    }
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80092F9C, LifeKing_MenuObjectUpdate);
+diff --git a/runtime/src/hle/lifeking_normal_maps.cpp b/runtime/src/hle/lifeking_normal_maps.cpp
+new file mode 100644
+index 0000000..48a97d0
+--- /dev/null
++++ b/runtime/src/hle/lifeking_normal_maps.cpp
+@@ -0,0 +1,98 @@
++// Texture pack normal maps lit by the sun (My Life as a King, WFCPGD; F10 > Video, test).
++//
++// The sun: the script turns it with the time of day, in setWorldFrame (ProgramArchlord):
++//   ::worldEngine.setShadowDirection(-0.2 + 0.6 * frame / SKYANM_DAY_FRAM, -1.0, -0.2)
++// The native (0x80034B50 -> 0x800B1FFC) keeps it normalised in the shadow map at +0x60 (the map is
++// the world renderer + 0x5190). It is the way the light travels: 0x800B2070 puts the shadows' light
++// camera at centre - k * it. So the direction towards the sun is minus that vector, the same one the
++// character shadows follow.
++//
++// Each frame (from the shadow light set-up, lifeking_shadows.cpp) it is turned into the main camera's
++// view space (the space aurora draws in) and handed to aurora with GXSetNormalMaps. Aurora reads a
++// pack's "<name>_n.png|dds" (buildings), "_ng" (ground, roads), "_nv" (grass) or "_nc" (characters),
++// each group with its own strength, next to "<name>" and lights the surface with it; a texture without one is
++// drawn as before. Aurora leaves out flat draws (menus, text), draws that do not write depth (effects)
++// and the shadow pass; the pack decides the rest.
++#include "hle_stubs.h"
++#include "memory.h"
++#include "gx/gx_internal.h"
++#include "runtime_log.h"
++
++#include <dolphin/gx/GXAurora.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++
++namespace lk_normal_maps {
++std::atomic<bool> g_enabled{true};
++// By group, 1 = 100%: buildings ("_n" maps), ground and roads ("_ng"), grass ("_nv"), characters ("_nc").
++std::atomic<float> g_strength[4]{1.0f, 1.0f, 1.0f, 1.0f};
++bool g_logged = false;
++
++bool IsGuestPointer(uint32_t address) {
++    return (address >= 0x80000000u && address < 0x81800000u) || (address >= 0x90000000u && address < 0x94000000u);
++}
++
++struct Vec3 {
++    float x, y, z;
++};
++
++Vec3 Sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
++float Dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++Vec3 Cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
++bool Normalize(Vec3& v) {
++    const float length = std::sqrt(Dot(v, v));
++    if (!std::isfinite(length) || length < 1e-6f) return false;
++    v = {v.x / length, v.y / length, v.z / length};
++    return true;
++}
++
++Vec3 ReadVec3(uint32_t address) {
++    return {Memory::ReadFloat32(address), Memory::ReadFloat32(address + 4u), Memory::ReadFloat32(address + 8u)};
++}
++} // namespace lk_normal_maps
++namespace nm = lk_normal_maps;
++
++void LifeKing_HLE_SetNormalMaps(bool enabled, const float strengthPercent[4]) {
++    nm::g_enabled.store(enabled, std::memory_order_relaxed);
++    for (int i = 0; i < 4; ++i) {
++        const float percent = std::isfinite(strengthPercent[i]) ? strengthPercent[i] : 100.0f;
++        nm::g_strength[i].store(std::clamp(percent, 0.0f, 200.0f) / 100.0f, std::memory_order_relaxed);
++    }
++}
++
++// From the shadow light set-up (0x800B2070, r3 = the shadow map), once or twice a frame.
++void LifeKing_NormalMapsFrame(uint32_t map) {
++    if (!nm::IsGuestPointer(map) || map < 0x5190u) return;
++    // Towards the sun, in the world.
++    nm::Vec3 sun = nm::ReadVec3(map + 0x60u);
++    sun = {-sun.x, -sun.y, -sun.z};
++    if (!nm::Normalize(sun)) return;
++    // The main camera (renderer + 0x5218: its number; cameras of 0x22C from +0xA84; +0xC its nw4r
++    // CameraData: position +0x74, target +0x8C). Its view: z back from the target, y up.
++    const uint32_t renderer = map - 0x5190u;
++    const uint32_t index = Memory::Read32(renderer + 0x5218u);
++    if (index >= 32u) return;
++    const uint32_t data = Memory::Read32(renderer + 0xA84u + index * 0x22Cu + 0xCu);
++    if (!nm::IsGuestPointer(data)) return;
++    nm::Vec3 z = nm::Sub(nm::ReadVec3(data + 0x74u), nm::ReadVec3(data + 0x8Cu));
++    if (!nm::Normalize(z)) return;
++    nm::Vec3 x = nm::Cross({0.0f, 1.0f, 0.0f}, z);
++    if (!nm::Normalize(x)) return;  // straight down or up: keep the last one
++    const nm::Vec3 y = nm::Cross(z, x);
++    const nm::Vec3 view{nm::Dot(x, sun), nm::Dot(y, sun), nm::Dot(z, sun)};
++    const bool enabled = nm::g_enabled.load(std::memory_order_relaxed);
++    float strength[4];
++    for (int i = 0; i < 4; ++i) strength[i] = nm::g_strength[i].load(std::memory_order_relaxed);
++    if (!nm::g_logged) {
++        nm::g_logged = true;
++        RT_LOGF("lifeking",
++                "normal maps: %s, strength %.0f/%.0f/%.0f/%.0f%% (buildings/ground/grass/characters), sun towards "
++                "%.2f,%.2f,%.2f (world)\n",
++                enabled ? "on" : "off", strength[0] * 100.0f, strength[1] * 100.0f, strength[2] * 100.0f,
++                strength[3] * 100.0f, sun.x, sun.y, sun.z);
++    }
++    GxWorker::Run([=] { GXSetNormalMaps(enabled ? GX_TRUE : GX_FALSE, strength, view.x, view.y, view.z); });
++}
 diff --git a/runtime/src/hle/lifeking_options.cpp b/runtime/src/hle/lifeking_options.cpp
 new file mode 100644
 index 0000000..cd28f6b
@@ -13468,10 +13652,10 @@ index 0000000..cd28f6b
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800992BC, LifeKing_SetTextBoxText);
 diff --git a/runtime/src/hle/lifeking_shadows.cpp b/runtime/src/hle/lifeking_shadows.cpp
 new file mode 100644
-index 0000000..f29b290
+index 0000000..007be43
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_shadows.cpp
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,523 @@
 +// Character shadows of My Life as a King (WFCPGD): resolution and soft edges (F10 > Graphics).
 +//
 +// The world renderer (System 0x802B1B78 + 0x1730) keeps one shadow map at +0x5190, built by
@@ -13811,6 +13995,7 @@ index 0000000..f29b290
 +// for each map.
 +extern "C" void LifeKing_SetupShadowCamera(CpuContext* ctx) {
 +    const uint32_t map = ctx->gpr[3];
++    LifeKing_NormalMapsFrame(map);  // the sun for the pack normal maps (lifeking_normal_maps.cpp)
 +    const uint32_t centre = ctx->gpr[6];
 +    const uint32_t data = ctx->gpr[5] != 0 ? Memory::Read32(ctx->gpr[5]) : 0;
 +    if (map == 0 || centre == 0 || !IsGuestPointer(data)) {
@@ -16655,7 +16840,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..ebd229b 100644
+index 6c2083a..e8b6a0e 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,11 @@
@@ -16758,13 +16943,35 @@ index 6c2083a..ebd229b 100644
      default:
          return 0;
      }
-@@ -114,8 +144,20 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +144,42 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
 +bool g_maxDetail = RuntimeConfigFile::MaxDetail(true);
 +int g_shadowResolution = RuntimeConfigFile::ShadowResolution(4096);
 +float g_shadowSoftness = RuntimeConfigFile::ShadowSoftness(0.0f);
++bool g_normalMaps = RuntimeConfigFile::NormalMaps(true);
++// A short line under the FPS counter after F6 / F7 (texture pack, normal maps).
++std::string g_hotkeyNotice;
++uint64_t g_hotkeyNoticeUntil = 0;
++
++void ShowHotkeyNotice(std::string text) {
++    g_hotkeyNotice = std::move(text);
++    g_hotkeyNoticeUntil = SDL_GetTicks() + 2000;
++}
++// Normal map strengths in percent, by group: buildings, ground, grass, characters.
++int g_normalMapStrength[4] = {
++    static_cast<int>(std::lround(RuntimeConfigFile::NormalMapStrength(100.0f))),
++    static_cast<int>(std::lround(RuntimeConfigFile::NormalMapGroundStrength(100.0f))),
++    static_cast<int>(std::lround(RuntimeConfigFile::NormalMapGrassStrength(100.0f))),
++    static_cast<int>(std::lround(RuntimeConfigFile::NormalMapCharacterStrength(100.0f))),
++};
++
++void ApplyNormalMaps() {
++    const float strength[4] = {static_cast<float>(g_normalMapStrength[0]), static_cast<float>(g_normalMapStrength[1]),
++                               static_cast<float>(g_normalMapStrength[2]), static_cast<float>(g_normalMapStrength[3])};
++    LifeKing_HLE_SetNormalMaps(g_normalMaps, strength);
++}
 +// Shadow distance: 0 near, 1 medium, 2 far ([video] shadow_distance).
 +constexpr const char* kShadowDistanceKeys[] = {"near", "medium", "far"};
 +int ShadowDistanceLevel(const std::string& key) {
@@ -16780,7 +16987,7 @@ index 6c2083a..ebd229b 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +219,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +241,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -16798,7 +17005,7 @@ index 6c2083a..ebd229b 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -435,7 +479,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +501,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -16819,7 +17026,7 @@ index 6c2083a..ebd229b 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +523,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +545,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -16828,7 +17035,7 @@ index 6c2083a..ebd229b 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +536,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +558,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -16847,7 +17054,7 @@ index 6c2083a..ebd229b 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +594,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +616,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -16859,7 +17066,7 @@ index 6c2083a..ebd229b 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +609,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +631,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -16871,7 +17078,7 @@ index 6c2083a..ebd229b 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +621,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +643,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -16883,7 +17090,7 @@ index 6c2083a..ebd229b 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -586,17 +655,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
+@@ -586,17 +677,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
  }
  
  void ApplyKeyboardPreset(uint32_t port) {
@@ -16916,7 +17123,7 @@ index 6c2083a..ebd229b 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +703,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +725,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -16935,7 +17142,7 @@ index 6c2083a..ebd229b 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -727,6 +810,70 @@ void DrawExpressionSettings() {
+@@ -727,6 +832,70 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -17006,7 +17213,7 @@ index 6c2083a..ebd229b 100644
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -1064,7 +1211,9 @@ void DrawControllerSettings() {
+@@ -1064,7 +1233,9 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -17016,7 +17223,7 @@ index 6c2083a..ebd229b 100644
  }
  
  void DrawAudioSettings() {
-@@ -1074,22 +1223,25 @@ void DrawAudioSettings() {
+@@ -1074,22 +1245,25 @@ void DrawAudioSettings() {
          AudioBackend::Instance().SetMasterVolume(volume);
          RuntimeConfigFile::SetAudioVolume(volume);
      }
@@ -17046,7 +17253,7 @@ index 6c2083a..ebd229b 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1114,6 +1266,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +1288,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -17056,7 +17263,7 @@ index 6c2083a..ebd229b 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1299,254 @@ void DrawAudioSettings() {
+@@ -1144,24 +1321,254 @@ void DrawAudioSettings() {
      }
  }
  
@@ -17098,7 +17305,10 @@ index 6c2083a..ebd229b 100644
 +            if (saved == kChoices[i].configName) {
 +                return static_cast<int>(i);
 +            }
-+        }
+         }
+-        if (ImGui::Selectable("4:3", !g_widescreen)) {
+-            g_widescreen = false;
+-            RuntimeConfigFile::SetWidescreen(false);
 +        return 0;
 +    }();
 +    static const int atLaunch = selected;
@@ -17114,9 +17324,12 @@ index 6c2083a..ebd229b 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-+        }
-+        ImGui::EndCombo();
-+    }
+         }
+         ImGui::EndCombo();
+     }
+-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+-        SetMkwForceAspect(g_forceAspect);
+-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    }
@@ -17236,10 +17449,7 @@ index 6c2083a..ebd229b 100644
 +    if (ImGui::BeginCombo("Texture pack", active.empty() ? "Off" : active.c_str())) {
 +        if (ImGui::IsWindowAppearing()) {
 +            s_packs = TexturePacks::ScanPacks();
-         }
--        if (ImGui::Selectable("4:3", !g_widescreen)) {
--            g_widescreen = false;
--            RuntimeConfigFile::SetWidescreen(false);
++        }
 +        if (ImGui::Selectable("Off", active.empty()) && !active.empty()) {
 +            TexturePacks::SetActivePack("");
 +        }
@@ -17247,12 +17457,9 @@ index 6c2083a..ebd229b 100644
 +            if (ImGui::Selectable(pack.c_str(), pack == active) && pack != active) {
 +                TexturePacks::SetActivePack(pack);
 +            }
-         }
-         ImGui::EndCombo();
-     }
--    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
--        SetMkwForceAspect(g_forceAspect);
--        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++        }
++        ImGui::EndCombo();
++    }
 +    if (!active.empty()) {
 +        ImGui::SameLine();
 +        if (ImGui::SmallButton("Reload##texturePack")) {
@@ -17324,7 +17531,7 @@ index 6c2083a..ebd229b 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1557,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +1579,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -17334,7 +17541,7 @@ index 6c2083a..ebd229b 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1571,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +1593,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -17347,7 +17554,7 @@ index 6c2083a..ebd229b 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1595,48 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +1617,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -17399,12 +17606,38 @@ index 6c2083a..ebd229b 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1285,8 +1710,84 @@ void DrawGraphicsSettings() {
+@@ -1285,8 +1732,110 @@ void DrawGraphicsSettings() {
      if (ImGui::Checkbox("Show FPS", &g_showFps)) {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
 +    ImGui::SeparatorText("Textures");
 +    DrawTextureSettings();
++    if (GuestRegion::IsForeignGame()) {
++        // Normal maps of the texture pack, lit by the sun (lifeking_normal_maps.cpp).
++        if (ImGui::Checkbox("Normal maps (test)", &g_normalMaps)) {
++            ApplyNormalMaps();
++            RuntimeConfigFile::SetNormalMaps(g_normalMaps);
++        }
++        ImGui::BeginDisabled(!g_normalMaps);
++        static constexpr const char* kStrengthLabels[4] = {"Buildings strength", "Ground strength",
++                                                            "Grass strength", "Characters strength"};
++        static bool (*const kStrengthSetters[4])(float) = {
++            RuntimeConfigFile::SetNormalMapStrength, RuntimeConfigFile::SetNormalMapGroundStrength,
++            RuntimeConfigFile::SetNormalMapGrassStrength, RuntimeConfigFile::SetNormalMapCharacterStrength};
++        for (int i = 0; i < 4; ++i) {
++            if (ImGui::SliderInt(kStrengthLabels[i], &g_normalMapStrength[i], 0, 200, "%d%%",
++                                 ImGuiSliderFlags_AlwaysClamp)) {
++                g_normalMapStrength[i] = (g_normalMapStrength[i] + 2) / 5 * 5;
++                ApplyNormalMaps();
++            }
++            if (ImGui::IsItemDeactivatedAfterEdit()) {
++                kStrengthSetters[i](static_cast<float>(g_normalMapStrength[i]));
++            }
++        }
++        ImGui::EndDisabled();
++        ImGui::TextDisabled("Relief lit by the sun, from <name>_n (buildings), _ng (ground), _nv (grass) and _nc (characters) files in the pack.\n"
++                            "F6: texture pack off/on. F7: normal maps off/on.");
++    }
 +    ImGui::Separator();
 +    const int minFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMinFieldOfView * 100.0f));
 +    const int maxFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMaxFieldOfView * 100.0f));
@@ -17485,7 +17718,27 @@ index 6c2083a..ebd229b 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1390,7 +1891,7 @@ void DrawStartupScreen() {
+@@ -1297,7 +1846,8 @@ void DrawFpsOverlay() {
+     const bool interpolationInactive = targetFps > 60 && !aurora_display_shows_interpolation();
+     const bool unevenPacing =
+         !g_vsync && !interpolationInactive && refreshRate > 0.0 && targetFps > refreshRate + 1.0;
+-    if (!g_showFps && !unevenPacing && !interpolationInactive) {
++    const bool notice = !g_hotkeyNotice.empty() && SDL_GetTicks() < g_hotkeyNoticeUntil;
++    if (!g_showFps && !unevenPacing && !interpolationInactive && !notice) {
+         return;
+     }
+ 
+@@ -1329,6 +1879,9 @@ void DrawFpsOverlay() {
+                                    presentTiming.effectiveFramesPerSecond);
+             }
+         }
++        if (notice) {
++            ImGui::TextUnformatted(g_hotkeyNotice.c_str());
++        }
+         if (interpolationInactive) {
+             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
+                                "%u FPS interpolation has no effect on a %.0f Hz display.", targetFps,
+@@ -1390,7 +1943,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -17494,7 +17747,7 @@ index 6c2083a..ebd229b 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +1986,7 @@ void DrawTopBar() {
+@@ -1485,7 +2038,7 @@ void DrawTopBar() {
      ImGui::End();
      if (!ImGui::BeginMainMenuBar()) return;
  
@@ -17503,7 +17756,7 @@ index 6c2083a..ebd229b 100644
      ImGui::Separator();
      const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
          return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +2034,18 @@ void DrawTopBar() {
+@@ -1533,6 +2086,18 @@ void DrawTopBar() {
          ImGui::EndMenu();
      }
  
@@ -17522,7 +17775,7 @@ index 6c2083a..ebd229b 100644
      const ImGuiStyle& style = ImGui::GetStyle();
      const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
      const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1547,6 +2060,12 @@ void DrawTopBar() {
+@@ -1547,6 +2112,12 @@ void DrawTopBar() {
      ImGui::EndMainMenuBar();
  }
  
@@ -17535,7 +17788,7 @@ index 6c2083a..ebd229b 100644
  // Steam's desktop layout maps B to Escape on Valve controllers.
  bool ValveControllerConnected() {
      int count = 0;
-@@ -1614,8 +2133,391 @@ void ApplyInputBlockState() {
+@@ -1614,8 +2185,391 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -17927,7 +18180,7 @@ index 6c2083a..ebd229b 100644
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +2529,18 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,6 +2581,19 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -17938,6 +18191,7 @@ index 6c2083a..ebd229b 100644
 +    LifeKing_HLE_SetShadowResolution(g_shadowResolution);
 +    LifeKing_HLE_SetShadowSoftness(g_shadowSoftness);
 +    LifeKing_HLE_SetShadowDistance(g_shadowDistance);
++    ApplyNormalMaps();
 +    for (int i = 0; i < std::min(LifeKing_HLE_UiScaleCategoryCount(), kMaxUiScaleCategories); ++i) {
 +        const float scale = RuntimeConfigFile::UiScale(LifeKing_HLE_UiScaleCategoryKey(i), 1.0f);
 +        g_uiScalePercent[i] = static_cast<int>(std::lround(scale * 100.0f));
@@ -17946,7 +18200,7 @@ index 6c2083a..ebd229b 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2572,17 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +2625,28 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -17962,10 +18216,21 @@ index 6c2083a..ebd229b 100644
 +        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F9)) {
 +            GxFrameTrace::Request(3);
 +        }
++        // F6: texture pack off / back on (not saved). F7: normal maps on / off (saved).
++        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F6)) {
++            const std::string& pack = TexturePacks::TogglePack();
++            ShowHotkeyNotice(pack.empty() ? "Texture pack: Off" : "Texture pack: " + pack);
++        }
++        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F7) && IsLifeKingGame()) {
++            g_normalMaps = !g_normalMaps;
++            ApplyNormalMaps();
++            RuntimeConfigFile::SetNormalMaps(g_normalMaps);
++            ShowHotkeyNotice(g_normalMaps ? "Normal maps: On" : "Normal maps: Off");
++        }
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +2600,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +2664,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -17976,7 +18241,7 @@ index 6c2083a..ebd229b 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +2636,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +2700,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -17984,7 +18249,7 @@ index 6c2083a..ebd229b 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1727,11 +2650,27 @@ void Draw() noexcept {
+@@ -1727,11 +2714,27 @@ void Draw() noexcept {
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();
@@ -18138,10 +18403,10 @@ index 99f2abd..71347a4 100644
          const uint32_t mem1End = Memory::kMem1CachedBase + mem1Size;
 diff --git a/runtime/src/texture_packs.cpp b/runtime/src/texture_packs.cpp
 new file mode 100644
-index 0000000..56bb527
+index 0000000..230624f
 --- /dev/null
 +++ b/runtime/src/texture_packs.cpp
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,189 @@
 +#include "texture_packs.h"
 +
 +#include "gx_worker.h"
@@ -18242,6 +18507,26 @@ index 0000000..56bb527
 +
 +const std::string& ActivePack() { return g_activePack; }
 +
++const std::string& TogglePack() {
++    static std::string s_lastPack;
++    if (!g_activePack.empty()) {
++        s_lastPack = g_activePack;
++        g_activePack.clear();
++        g_activePackFiles = ApplyPack("");
++        return g_activePack;
++    }
++    std::string name = !s_lastPack.empty() ? s_lastPack : RuntimeConfigFile::TexturePack();
++    if (name.empty()) {
++        const auto packs = ScanPacks();
++        if (!packs.empty()) name = packs.front();
++    }
++    if (!name.empty()) {
++        g_activePack = name;
++        g_activePackFiles = ApplyPack(name);
++    }
++    return g_activePack;
++}
++
 +size_t ActivePackFileCount() { return g_activePackFiles; }
 +
 +void SetDumpsEnabled(bool enabled) {
@@ -18313,10 +18598,10 @@ index 0000000..56bb527
 +} // namespace TexturePacks
 diff --git a/runtime/src/texture_packs.h b/runtime/src/texture_packs.h
 new file mode 100644
-index 0000000..efc3ed8
+index 0000000..5d0530b
 --- /dev/null
 +++ b/runtime/src/texture_packs.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,46 @@
 +#pragma once
 +
 +// Texture packs and texture dumps (Dolphin-style file names), on top of aurora's
@@ -18345,6 +18630,9 @@ index 0000000..efc3ed8
 +// Call on the game thread (it syncs with the GX worker).
 +size_t SetActivePack(const std::string& name);
 +const std::string& ActivePack();
++// F6: the active pack off, or back on (the last one used, else the saved one, else the first found).
++// Not saved, so the next start uses the saved choice. Returns the pack now active ("" = off).
++const std::string& TogglePack();
 +size_t ActivePackFileCount();
 +
 +void SetDumpsEnabled(bool enabled);

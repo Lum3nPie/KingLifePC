@@ -95,6 +95,14 @@ Symptom: frame drops when Chime appears and while a building goes up; the game i
   `lifeking_version.h`, the launcher (`Installer.Version`, csproj, title) and `launcher/build/README.txt`.
   Patches regenerated from the working trees (GIT_INDEX_FILE method, new files included). No
   GitHub release and no launcher zip yet: Liara still tests the launcher.
+- v1.2 (2026-12-04): everything since v1.1. Normal maps (test) lit by the game's sun for buildings (`_n`),
+  ground (`_ng`), grass (`_nv`) and characters (`_nc`): runtime `lifeking_normal_maps.cpp`, aurora
+  `GXSetNormalMaps`, four strengths in F10 > Video > Textures (details in "Normal maps, test" below). F6
+  texture pack off/on (not saved), F7 normal maps off/on (saved). The launcher's pack builder makes the
+  maps (`port/tools/texpack/make_normal_maps.py`, run by `texpack.ps1`, `-NoNormalMaps` to skip). Version
+  1.2 in `lifeking_version.h`, the launcher (`Installer.Version`, csproj, title) and
+  `launcher/build/README.txt`. Patches regenerated from the working trees (GIT_INDEX_FILE method). No
+  GitHub release and no launcher zip.
 - v0.9 (2026-12-03): frame rate of your choice, [video] game_fps (0 = Auto, 30, 60, 90, 120; 120 at
   most, Liara), F10 "Frame rate" and the Options menu (key game_fps), after a restart; LIFEKING_FPS
   overrides. lifeking_natives.cpp: GameFps() (Auto = highest choice <= the primary display's refresh
@@ -206,3 +214,9 @@ F10 > Graphics > "Max detail (LOD)", on by default, saved as `[video] max_detail
 - Experimental, off: two cascades (a sharp near map plus a 6x far map with the near square cut out, a second TEV series added by `LifeKing_AddShadowToMaterial` on 0x800B1720, near map made beside the game's by `LifeKing_CreateShadowMap`). Too slow (3 s frames when on); only with `LIFEKING_SHADOW_CASCADES=1`.
 - Aurora is checked out with CRLF in some files: edit them keeping CRLF; `port/patches/aurora-lifeking.patch` is made with the line ends of the upstream files (LF).
 - Patches regenerated 28/11 from the working trees: `wiicompiled-lifeking.patch` = 27ff3b0 to the current `runtime/` and `translator/` (new files included), `aurora-lifeking.patch` = aurora-main 33067e3 to its current tree. `projects/lifeking/native/natives.cpp` and `native-index.json` are not in them: `make_layer.py` and `build.ps1` write them (wrappers come from the `FOREIGN_GAME_WRAPPER` lines of the runtime).
+
+### Normal maps, test (04/12, terrain and buildings)
+- Sun: script `setWorldFrame` calls `setShadowDirection(-0.2+0.6*frame/SKYANM_DAY_FRAM, -1, -0.2)`; native 0x80034B50 -> 0x800B1FFC stores the normalized light travel direction at shadow map +0x60 (vector to the sun = minus it). Main camera = renderer + 0xA84 + idx*0x22C + 0xC (idx at renderer + 0x5218), position +0x74, target +0x8C.
+- `runtime/src/hle/lifeking_normal_maps.cpp` (called at the top of `LifeKing_SetupShadowCamera`) sends the view-space sun to aurora with `GXSetNormalMaps` (command 0x0062). `[video] normal_maps`, `normal_map_strength` (buildings, `_n` maps), `normal_map_ground_strength` (`_ng`), `normal_map_grass_strength` (`_nv`), `normal_map_character_strength` (`_nc`). Group in format bits 28-29 with flag 0x40000000; `find_normal_map(key, &group)` tries `_n`, `_ng`, `_nv`, `_nc`; `GXSetNormalMaps(on, strengths[4], x, y, z)`; DirtyUniform on every bumped draw so bump_light.w follows the map's group; F10 > Video > Textures; F7 on/off (saved), F6 texture pack off/on (not saved).
+- Aurora: `<name>_n.png|dds` is registered under the albedo key with format flag 0x40000000 (`find_normal_map`); the first sampled texmap with a normal map is bound at 16/17; shader bit `normalMap`/`normalMapTex`; TBN from dpdx/dpdy; TEV result x (bumped+0.35)/(flat+0.35) clamped 0.5..1.6, before fog. Not applied to ortho, non depth-writing, line or offscreen (shadow) draws.
+- Maps: `port/tools/texpack/make_normal_maps.py` (buildings.brres textures by name, groove/block height, BC5 + mips), run by `texpack.ps1` after the pack (`-NoNormalMaps` to skip). Luminance-as-height made dark beams look sunken; wide rounded blocks + strong detail made plaster puffy and wrinkled (03/12). Liara preferred the first (luminance) maps: method 4 = luminance height, but along big colour steps (p90/0.08) a symmetric joint replaces the step.
