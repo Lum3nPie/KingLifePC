@@ -62,7 +62,8 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   brightness, paper white and highlight expansion. Off, On, or Auto (on when Windows HDR is on). HDR
   needs the Direct3D 12 graphics API; with Vulkan the picture stays SDR.
 - **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
-  start) and SSAO with strength, radius and softness. Menus and text are not darkened.
+  start), SMAA (edge smoothing filter, a port of SMAA 1x "High"; menus and text stay sharp), and SSAO
+  with strength, radius and softness. Menus and text are not darkened.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
   "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.
