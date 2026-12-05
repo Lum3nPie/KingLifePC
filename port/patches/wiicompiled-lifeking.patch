@@ -14164,10 +14164,10 @@ index 0000000..524483d
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80092F9C, LifeKing_MenuObjectUpdate);
 diff --git a/runtime/src/hle/lifeking_normal_maps.cpp b/runtime/src/hle/lifeking_normal_maps.cpp
 new file mode 100644
-index 0000000..48a97d0
+index 0000000..cd7fde6
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_normal_maps.cpp
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,117 @@
 +// Texture pack normal maps lit by the sun (My Life as a King, WFCPGD; F10 > Video, test).
 +//
 +// The sun: the script turns it with the time of day, in setWorldFrame (ProgramArchlord):
@@ -14264,7 +14264,26 @@ index 0000000..48a97d0
 +                enabled ? "on" : "off", strength[0] * 100.0f, strength[1] * 100.0f, strength[2] * 100.0f,
 +                strength[3] * 100.0f, sun.x, sun.y, sun.z);
 +    }
-+    GxWorker::Run([=] { GXSetNormalMaps(enabled ? GX_TRUE : GX_FALSE, strength, view.x, view.y, view.z); });
++    // The sun as seen in the sky, for the sun rays: the shadow light above is nearly straight down
++    // all day. The script moves only its x: towards-sun x / y = 0.2 - 0.6 * day (day 0..1, the sky
++    // animation's day part; past 1 it is night). A day arc from that: the side of the sky moves
++    // from +x (morning) to -x (evening), a little to +z as the shadows say, and the height goes
++    // from 12 degrees at the ends of the day to 62 at the middle.
++    const float day = (0.2f - (sun.y > 1e-4f ? sun.x / sun.y : 0.0f)) / 0.6f;
++    const bool up = day > -0.02f && day < 1.02f;
++    const float t = std::clamp(day, 0.0f, 1.0f);
++    const float height = (12.0f + 50.0f * std::sin(3.14159265f * t)) * 3.14159265f / 180.0f;
++    float hx = (1.0f / 3.0f - t) * 3.0f;
++    float hz = 0.35f;
++    const float hl = std::sqrt(hx * hx + hz * hz);
++    hx /= hl;
++    hz /= hl;
++    const nm::Vec3 sky{std::cos(height) * hx, std::sin(height), std::cos(height) * hz};
++    const nm::Vec3 skyView{nm::Dot(x, sky), nm::Dot(y, sky), nm::Dot(z, sky)};
++    GxWorker::Run([=] {
++        GXSetNormalMaps(enabled ? GX_TRUE : GX_FALSE, strength, view.x, view.y, view.z);
++        GXSetSkySun(skyView.x, skyView.y, skyView.z, up ? GX_TRUE : GX_FALSE);
++    });
 +}
 diff --git a/runtime/src/hle/lifeking_options.cpp b/runtime/src/hle/lifeking_options.cpp
 new file mode 100644
