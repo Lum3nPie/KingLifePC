@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..3d107fa 100644
+index 0f2a02a..11f0619 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,131 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,132 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -117,6 +117,7 @@ index 0f2a02a..3d107fa 100644
 +  float ssaoStrength;  // 0..1
 +  float ssaoRadius;    // in world units of the game, 0.2-4
 +  float ssaoSoftness;  // 0..1: blur of the occlusion, the same size in the world (wider up close)
++  bool ssaoFull;       // always at the scene's own size (with cel shading on it is at about 1080 lines)
 +} AuroraAaSettings;
 +void aurora_set_aa_settings(const AuroraAaSettings* settings);
 +
@@ -3213,10 +3214,10 @@ index 7647439..597c886 100644
    if (!handle) {
 diff --git a/lib/webgpu/aa.cpp b/lib/webgpu/aa.cpp
 new file mode 100644
-index 0000000..da908c7
+index 0000000..c3a6766
 --- /dev/null
 +++ b/lib/webgpu/aa.cpp
-@@ -0,0 +1,994 @@
+@@ -0,0 +1,997 @@
 +#include "aa.hpp"
 +#include "cel.hpp"
 +#include "smaa.hpp"
@@ -3243,6 +3244,7 @@ index 0000000..da908c7
 +    .ssaoStrength = 0.6f,
 +    .ssaoRadius = 1.f,
 +    .ssaoSoftness = 0.5f,
++    .ssaoFull = false,
 +};
 +
 +constexpr wgpu::TextureFormat AoFormat = wgpu::TextureFormat::R8Unorm;
@@ -3251,8 +3253,10 @@ index 0000000..da908c7
 +
 +// Scene pixels per occlusion pixel. With cel shading on (Liara: the two together cost too much),
 +// the occlusion is worked out at about 1080 lines at most; otherwise at the scene's own size.
-+uint32_t ao_scale(uint32_t sceneHeight) {
-+  if (!cel::settings().enabled) {
++// Full resolution (Liara 05/12: the lower size looks dotted at a high internal resolution) keeps
++// the scene's own size.
++uint32_t ao_scale(uint32_t sceneHeight, bool full) {
++  if (full || !cel::settings().enabled) {
 +    return 1u;
 +  }
 +  return std::max(1u, (sceneHeight + 1079u) / 1080u);
@@ -4018,7 +4022,7 @@ index 0000000..da908c7
 +  }
 +  auto& s = g_state;
 +  ensure_ssao(shown.format);
-+  const uint32_t scale = ao_scale(scene.height);
++  const uint32_t scale = ao_scale(scene.height, current.ssaoFull);
 +  const uint32_t aoWidth = (scene.width + scale - 1) / scale;
 +  const uint32_t aoHeight = (scene.height + scale - 1) / scale;
 +  ensure_ao_texture(aoWidth, aoHeight);

@@ -64,6 +64,8 @@ in the patches of this branch but not yet in a tagged version. Features marked *
 - **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
   start), SMAA (edge smoothing filter, a port of SMAA 1x "High"; menus and text stay sharp), and SSAO
   with strength, radius and softness. Menus and text are not darkened; characters keep a small radius (no dark patch at the feet).
+  With cel shading on, SSAO is worked out at about 1080 lines to save GPU time; Full resolution
+  (off by default) uses the full internal resolution (finer, no dotted look, slower).
 - **Picture effects (test)** *(in development)*, in F10 > Effects, all off by default:
   - **Colour grading**: exposure, temperature, tint, vibrance, shadows, highlights and film contrast,
     six looks (Neutral, Warm storybook, Golden hour, Cool morning, Vivid, Soft film), and colour
