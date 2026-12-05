@@ -41,10 +41,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..7f845b9 100644
+index 0f2a02a..414ea67 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,142 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,147 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -169,6 +169,11 @@ index 0f2a02a..7f845b9 100644
 +  int upscaler;
 +  float fsrSharpness;       // FSR 1 RCAS, FSR 3.1 / FSR 4 sharpening: 0..1 (1 = the most)
 +  int dlssPreset;           // DLSS model preset: 0 = the DLL's default, else sl::DLSSPreset (11 K, 12 L, 13 M)
++  // DLSS Frame Generation (with upscaler 2, Direct3D 12, RTX 40/50): 0 = off, 1 = 2x, 2 = 3x, 3 = 4x,
++  // 4 = match the screen (game frames x N = the refresh rate; the game keeps its frame rate),
++  // 5 = NVIDIA dynamic multi frame generation (DLSS-G picks N; it can lower the game's rate),
++  // 6 = 5x, 7 = 6x (RTX 50; more than the GPU offers is lowered to its maximum).
++  int frameGeneration;
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +// What the temporal upscaler does now, or why it does not run (one line, UTF-8). Any thread.
@@ -188,7 +193,7 @@ index 0f2a02a..7f845b9 100644
  void aurora_set_timescale(float scale);
  
 diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
-index 8422b2a..6da8641 100644
+index 8422b2a..bdba1e1 100644
 --- a/include/aurora/gfx.h
 +++ b/include/aurora/gfx.h
 @@ -68,9 +68,12 @@ typedef struct {
@@ -206,6 +211,17 @@ index 8422b2a..6da8641 100644
  uint32_t aurora_get_frame_interpolation_fps();
  
  // When enabled, draws whose pipeline is still compiling are skipped instead of stalling.
+@@ -91,6 +94,10 @@ void aurora_set_guest_write_hooks(AuroraGuestWriteGenerationCallback generation,
+                                   AuroraGuestWriteNotifyCallback notify);
+ 
+ void aurora_enable_vsync(bool enabled);
++// LifeKing VRR (G-SYNC / FreeSync): presents never wait for the screen (tearing allowed, so the
++// screen's variable refresh follows the game), with or without VSync. Callable before init.
++void aurora_enable_vrr(bool enabled);
++bool aurora_vrr_enabled();
+ 
+ #ifdef __cplusplus
+ }
 diff --git a/include/aurora/texture.hpp b/include/aurora/texture.hpp
 index 6c68778..beb3559 100644
 --- a/include/aurora/texture.hpp
@@ -235,6 +251,18 @@ index 6c68778..beb3559 100644
  } // namespace aurora::texture
  
  #endif
+diff --git a/include/aurora/webgpu.hpp b/include/aurora/webgpu.hpp
+index b59774a..4a606a9 100644
+--- a/include/aurora/webgpu.hpp
++++ b/include/aurora/webgpu.hpp
+@@ -15,5 +15,7 @@ wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilit
+ 
+ /// Returns the application's current vsync mode.
+ bool vsync_enabled() noexcept;
++/// LifeKing: VRR wanted (aurora_enable_vrr).
++bool vrr_enabled() noexcept;
+ 
+ } // namespace aurora::webgpu
 diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
 index 3f6a13a..7d27d5e 100644
 --- a/include/dolphin/gx/GXAurora.h
@@ -344,11 +372,26 @@ index 9ea4d3f..2a5b762 100644
  /* Returns the first native button which is currently pressed */
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
+diff --git a/include/dolphin/vi.h b/include/dolphin/vi.h
+index 22e8320..de048a8 100644
+--- a/include/dolphin/vi.h
++++ b/include/dolphin/vi.h
+@@ -48,6 +48,10 @@ void VICenterWindow();
+  * A value of 0.0f means "Auto", which will use the underlying swapchain size (usually the window size).
+  */
+ void VISetFrameBufferScale(float scale);
++// With an AI upscaler: the render size is the output size divided by this ratio (1 = native AA,
++// 1.5 = quality, ...), in place of the frame buffer scale. 0 = off. pictureLines: the lines of the
++// shown picture at scale 1 (the game's display copy height, for example 448 of a 528-line EFB).
++void VISetUpscalerRenderRatio(float ratio, u32 pictureLines);
+ 
+ /**
+  * \brief Lock the GX framebuffer to a specific aspect ratio, without changing the native framebuffer.
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..50f893a 100644
+index d08aa8d..54ca5d3 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
-@@ -20,7 +20,14 @@
+@@ -20,7 +20,15 @@
  #include "imgui.hpp"
  #include "webgpu/gpu.hpp"
  #include "webgpu/gpu_prof.hpp"
@@ -360,10 +403,11 @@ index d08aa8d..50f893a 100644
 +#include "webgpu/shot.hpp"
 +#include "webgpu/post.hpp"
 +#include "webgpu/ai_upscale.hpp"
++#include <aurora/webgpu.hpp>
  #include <webgpu/webgpu_cpp.h>
  #endif
  
-@@ -424,6 +431,7 @@ void shutdown() noexcept {
+@@ -424,6 +432,7 @@ void shutdown() noexcept {
    g_metalfxStatus.store(AURORA_METALFX_DISABLED);
    imgui::shutdown();
    gfx::shutdown();
@@ -371,7 +415,7 @@ index d08aa8d..50f893a 100644
    webgpu::shutdown();
  #endif
    gamepad::shutdown();
-@@ -437,6 +445,7 @@ const AuroraEvent* update() noexcept {
+@@ -437,6 +446,7 @@ const AuroraEvent* update() noexcept {
      g_initialFrame = false;
      gamepad::initialize();
    }
@@ -379,7 +423,7 @@ index d08aa8d..50f893a 100644
    const auto* events = window::poll_events();
    gamepad::update();
    return events;
-@@ -506,6 +515,8 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -506,6 +516,8 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
      presentSource.format = displayCopy->format;
    }
    gx::g_gxState.displayCopyProduced = false;
@@ -388,7 +432,7 @@ index d08aa8d..50f893a 100644
    const auto surfaceWidth = webgpu::g_graphicsConfig.surfaceConfiguration.width;
    const auto surfaceHeight = webgpu::g_graphicsConfig.surfaceConfiguration.height;
    float presentAspect = 0.f;
-@@ -530,7 +541,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -530,7 +542,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
    const float brightness = video::brightness();
    const bool metalfxEnabled = g_metalfxRequested.load();
    gfx::end_frame([black, brightness, metalfxEnabled, rmlBindGroup = std::move(rmlBindGroup), rmlOverlay, viewport, presentSource,
@@ -397,18 +441,35 @@ index d08aa8d..50f893a 100644
                    imguiDrawData = std::move(imguiDrawData)](
                       wgpu::CommandEncoder& encoder, std::vector<gfx::AfterSubmitCallback> afterSubmitCallbacks,
                       const gfx::InterpolationReplay& replay) {
-@@ -548,12 +559,19 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -548,12 +560,36 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
        wgpu::Texture currentTexture;
        wgpu::TextureView currentView;
 +      bool hdrFrame = false;
++      bool fgFrame = false;
++      wgpu::TextureView fgTarget;
        auto surfaceStatus = wgpu::SurfaceGetCurrentTextureStatus::Error;
        uint64_t surfaceWaitNanos = 0;
        if (show) {
          window::SurfaceLock surfaceLock;
  
 -        if (window::is_presentable() && g_surface) {
-+        if (window::is_presentable() && g_surface && webgpu::hdr::active()) {
++        if (window::is_presentable() && g_surface && webgpu::ai_upscale::fg_active()) {
++          // LifeKing DLSS Frame Generation: the frame goes into its target (with HDR: through the
++          // HDR10 pass, whose SDR source is rendered as usual).
++          if (webgpu::ai_upscale::fg_acquire(fgTarget)) {
++            if (!webgpu::hdr::active()) {
++              currentView = fgTarget;
++              fgFrame = true;
++            } else if (webgpu::hdr::acquire(currentView)) {
++              hdrFrame = true;
++              fgFrame = true;
++            }
++            if (fgFrame) {
++              surfaceStatus = wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal;
++            }
++          }
++        } else if (window::is_presentable() && g_surface && webgpu::hdr::active()) {
 +          // LifeKing HDR output: render the SDR frame as usual into the HDR pass's source.
 +          if (webgpu::hdr::acquire(currentView)) {
 +            hdrFrame = true;
@@ -418,12 +479,12 @@ index d08aa8d..50f893a 100644
            ZoneScopedN("Acquire texture");
            wgpu::SurfaceTexture surfaceTexture;
            const uint64_t acquireStart = gfx::presentation::now_nanos();
-@@ -568,17 +586,49 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -568,17 +604,62 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          }
        }
  
 -      const bool canPresent = currentTexture && currentView;
-+      const bool canPresent = (currentTexture || hdrFrame) && currentView;
++      const bool canPresent = (currentTexture || hdrFrame || fgFrame) && currentView;
  
        if (canPresent) {
          wgpu::BindGroup presentBindGroup;
@@ -431,9 +492,13 @@ index d08aa8d..50f893a 100644
 +        // F10 overlay is drawn after that pass, so it keeps its own colours.
 +        wgpu::TextureView sceneView = currentView;
 +        bool sdrGrade = false;
-+        if (!hdrFrame && currentTexture) {
++        if (!hdrFrame && (currentTexture || fgFrame)) {
 +          wgpu::TextureView gradeSource;
-+          if (webgpu::hdr::sdr_grade_acquire(currentTexture.GetWidth(), currentTexture.GetHeight(), gradeSource)) {
++          const uint32_t gradeWidth =
++              currentTexture ? currentTexture.GetWidth() : webgpu::g_graphicsConfig.surfaceConfiguration.width;
++          const uint32_t gradeHeight =
++              currentTexture ? currentTexture.GetHeight() : webgpu::g_graphicsConfig.surfaceConfiguration.height;
++          if (webgpu::hdr::sdr_grade_acquire(gradeWidth, gradeHeight, gradeSource)) {
 +            sceneView = gradeSource;
 +            sdrGrade = true;
 +          }
@@ -454,7 +519,12 @@ index d08aa8d..50f893a 100644
 +          // LifeKing AMD FSR 1 upscaling to the window size (off or not smaller: celSource itself).
 +          const auto fsr1Source = webgpu::post::upscale(encoder, celSource, viewport);
 +          // LifeKing DLSS / FSR 3.1 / FSR 4 / XeSS (lib/webgpu/ai_upscale.hpp; off: fsr1Source itself).
-+          const auto fsrSource = webgpu::ai_upscale::apply(encoder, fsr1Source, gameSource, viewport, celScene);
++          auto fsrSource = webgpu::ai_upscale::apply(encoder, fsr1Source, gameSource, viewport, celScene);
++          // Storybook outlines kept for the AI upscaler that it did not draw (it did not run).
++          const bool linesLate = webgpu::cel::lines_pending();
++          if (linesLate) {
++            fsrSource = webgpu::cel::draw_lines(encoder, fsrSource);
++          }
 +          // LifeKing screenshots (photo mode): the game picture as it is now, at its render size
 +          // (debug AURORA_AUTOSHOT_UPSCALED=1: at the window size, after FSR).
 +          if (finalPresent) {
@@ -462,7 +532,11 @@ index d08aa8d..50f893a 100644
 +              const char* v = std::getenv("AURORA_AUTOSHOT_UPSCALED");
 +              return v != nullptr && v[0] == '1';
 +            }();
-+            webgpu::shot::encode(encoder, shotUpscaled ? fsrSource : celSource);
++            auto shotPicture = shotUpscaled || linesLate ? fsrSource : celSource;
++            if (!shotUpscaled && !linesLate && webgpu::shot::due()) {
++              shotPicture = webgpu::cel::draw_lines(encoder, celSource);
++            }
++            webgpu::shot::encode(encoder, shotPicture);
 +          }
 +          presentBindGroup = upscale_presentation(encoder, fsrSource, viewport, metalfxEnabled);
            if (!presentBindGroup) {
@@ -471,7 +545,7 @@ index d08aa8d..50f893a 100644
              presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
            }
          }
-@@ -586,7 +636,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -586,7 +667,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          {
            const std::array attachments{
                wgpu::RenderPassColorAttachment{
@@ -480,7 +554,7 @@ index d08aa8d..50f893a 100644
                    .loadOp = wgpu::LoadOp::Clear,
                    .storeOp = wgpu::StoreOp::Store,
                },
-@@ -625,6 +675,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -625,6 +706,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            pass.End();
          }
@@ -490,17 +564,17 @@ index d08aa8d..50f893a 100644
  
          {
            const std::array attachments{
-@@ -648,6 +701,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -648,6 +732,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
            imgui::render(pass, imguiDrawData);
            pass.End();
          }
 +        if (hdrFrame) {
-+          webgpu::hdr::encode(encoder);
++          webgpu::hdr::encode(encoder, fgFrame ? fgTarget : wgpu::TextureView{});
 +        }
        } else if (show) {
          Log.info("Skipping present; window not presentable");
        }
-@@ -661,6 +717,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -661,6 +748,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          ZoneScopedN("Queue Submit");
          g_queue.Submit(1, &buffer);
        }
@@ -510,12 +584,14 @@ index d08aa8d..50f893a 100644
  
        if (g_metalfxPendingOutput) {
          if (!g_metalfxPendingOutput->end_output()) metalfx_failed(g_metalfxPendingOutput->error());
-@@ -677,7 +736,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -677,7 +767,13 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            if (window::is_presentable()) {
              const uint64_t presentStart = gfx::presentation::now_nanos();
 -            status = g_surface.Present();
-+            if (hdrFrame) {
++            if (fgFrame) {
++              status = webgpu::ai_upscale::fg_present(webgpu::vsync_enabled(), schedule.intervalNanos) ? wgpu::Status::Success : wgpu::Status::Error;
++            } else if (hdrFrame) {
 +              status = webgpu::hdr::present(blockingPresent) ? wgpu::Status::Success : wgpu::Status::Error;
 +            } else {
 +              status = g_surface.Present();
@@ -523,20 +599,29 @@ index d08aa8d..50f893a 100644
              surfaceWaitNanos += gfx::presentation::now_nanos() - presentStart;
            }
          }
-@@ -688,6 +751,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -688,6 +784,21 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          if (status) {
            gfx::after_present();
            gfx::presentation::record_present(false);
-+          if (!hdrFrame) {
++          if (fgFrame && hdrFrame) {
++            webgpu::hdr::after_external_present();
++          } else if (!hdrFrame) {
 +            webgpu::hdr::poll_sdr();
 +          }
++          // LifeKing DLSS Frame Generation turned on or off in F10: configure the surface again.
++          if (!fgFrame && webgpu::ai_upscale::fg_needs_reconfigure()) {
++            window::push_custom_event(window::CustomEvent::RefreshSurface);
++          }
++        } else if (fgFrame) {
++          Log.warn("Frame generation present failed; reconfiguring");
++          window::push_custom_event(window::CustomEvent::RefreshSurface);
 +        } else if (hdrFrame) {
 +          Log.warn("HDR present failed; reconfiguring");
 +          window::push_custom_event(window::CustomEvent::RefreshSurface);
          } else {
            Log.warn("Surface present failed");
            webgpu::release_surface();
-@@ -791,6 +860,21 @@ void end_frame() noexcept {
+@@ -791,6 +902,21 @@ void end_frame() noexcept {
  } // namespace
  } // namespace aurora
  
@@ -794,6 +879,20 @@ index c93ae65..6a38b30 100644
      auto level = SDL_GetJoystickPowerInfo(SDL_GetGamepadJoystick(controller->m_controller), nullptr);
      if (level == SDL_POWERSTATE_UNKNOWN) {
        return SI_GC_WAVEBIRD;
+diff --git a/lib/dolphin/vi/vi.cpp b/lib/dolphin/vi/vi.cpp
+index 37f49d6..4413b24 100644
+--- a/lib/dolphin/vi/vi.cpp
++++ b/lib/dolphin/vi/vi.cpp
+@@ -106,6 +106,9 @@ void VISetWindowSize(uint32_t width, uint32_t height) { aurora::window::set_wind
+ void VISetWindowPosition(uint32_t x, uint32_t y) { aurora::window::set_window_position(x, y); }
+ void VICenterWindow() { aurora::window::center_window(); }
+ void VISetFrameBufferScale(float scale) { aurora::window::set_frame_buffer_scale(scale); }
++void VISetUpscalerRenderRatio(float ratio, u32 pictureLines) {
++  aurora::window::set_upscaler_render_ratio(ratio, pictureLines);
++}
+ void VILockAspectRatio(int width, int height) { aurora::window::lock_present_aspect_ratio(width, height); }
+ void VIUnlockAspectRatio() { aurora::window::unlock_present_aspect_ratio(); }
+ }
 diff --git a/lib/gamepad.cpp b/lib/gamepad.cpp
 index c66e2a4..1137114 100644
 --- a/lib/gamepad.cpp
@@ -1686,14 +1785,18 @@ index e99514d..730f6c0 100644
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
 new file mode 100644
-index 0000000..5af009f
+index 0000000..1a4ceba
 --- /dev/null
 +++ b/lib/gx/cel_scene.cpp
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,336 @@
 +#include "cel_scene.hpp"
 +
 +#include "gx.hpp"
 +#include "../gfx/recording.hpp"
++#include "../internal.hpp"
++
++#include <cstdlib>
++#include <string>
 +
 +#include <algorithm>
 +#include <array>
@@ -1724,8 +1827,45 @@ index 0000000..5af009f
 +// depth is kept from before the first copy; the colour is taken before the second flat draw
 +// after the last copy (the first one puts the finished scene back).
 +bool g_inCopyChain = false;
++// Which flat draw after the chain's last copy starts the UI (debug AURORA_CEL_UI_FLAT=n). The game
++// ends its blur/glow chain (PCC FC FC ... FC) with two flat draws that put the picture back: the
++// UI starts at the third (traced 05/12 on the title screen and in town; with 2, the snapshot was a
++// half-made picture a few pixels off the depth, so the outlines looked too high).
++const int kUiFlatAfterCopy = [] {
++  const char* v = std::getenv("AURORA_CEL_UI_FLAT");
++  return v != nullptr && std::atoi(v) > 0 ? std::atoi(v) : 3;
++}();
++// Debug (AURORA_CEL_TRACE=first,last frame): the frame's draws, P 3D, F flat, W flat over the whole
++// width, C copy, S snapshot.
++constexpr Module TraceLog{"aurora::cel_scene"};
++std::string g_trace;
++uint64_t g_traceFrame = 0;
++// AURORA_CEL_TRACE=changes: every frame, logged when its sequence is new.
++const bool g_traceChanges = [] {
++  const char* v = std::getenv("AURORA_CEL_TRACE");
++  return v != nullptr && std::string(v) == "changes";
++}();
++std::string g_traceLast;
++bool trace_on() noexcept {
++  if (g_traceChanges) return true;
++  static const std::pair<uint64_t, uint64_t> range = [] {
++    const char* v = std::getenv("AURORA_CEL_TRACE");
++    if (v == nullptr) return std::pair<uint64_t, uint64_t>{1, 0};
++    char* end = nullptr;
++    const uint64_t a = std::strtoull(v, &end, 10);
++    const uint64_t b = end != nullptr && *end == ',' ? std::strtoull(end + 1, nullptr, 10) : a;
++    return std::pair<uint64_t, uint64_t>{a, b};
++  }();
++  return g_traceFrame >= range.first && g_traceFrame <= range.second;
++}
++void trace(char c) {
++  if (!trace_on()) return;
++  if (!g_trace.empty() && g_trace.back() == c && (c == 'P' || c == 'o' || c == 'f')) return;
++  g_trace.push_back(c);
++}
 +int g_flatAfterCopy = 0;
 +wgpu::TextureView g_chainDepth;
++wgpu::TextureView g_chainNormal;
 +
 +// The sun disc of the sky drawn this frame: view-space direction, and 1 when drawn.
 +float g_skySunDrawn[4] = {};
@@ -1761,9 +1901,11 @@ index 0000000..5af009f
 +}
 +
 +void snapshot() noexcept {
++  trace('S');
 +  g_sawPerspective = false;
 +  gfx::ResolvedTargets targets;
 +  const bool normals = !g_inCopyChain && g_normalsWanted.load(std::memory_order_relaxed) != 0;
++  // In a copy chain the EFB was cleared: the depth and normals kept at its first copy.
 +  if (!gfx::resolve_pass_recorded({.color = true, .depth = !g_inCopyChain, .normal = normals}, targets) ||
 +      !targets.color) {
 +    g_current = {};
@@ -1773,7 +1915,7 @@ index 0000000..5af009f
 +      .valid = true,
 +      .color = targets.color,
 +      .depth = g_inCopyChain ? g_chainDepth : targets.depth,
-+      .normal = targets.normal,
++      .normal = g_inCopyChain ? g_chainNormal : targets.normal,
 +      .width = targets.width,
 +      .height = targets.height,
 +  };
@@ -1791,6 +1933,7 @@ index 0000000..5af009f
 +  g_inCopyChain = false;
 +  g_flatAfterCopy = 0;
 +  g_chainDepth = {};
++  g_chainNormal = {};
 +}
 +} // namespace
 +
@@ -1857,10 +2000,17 @@ index 0000000..5af009f
 +}
 +
 +void before_draw() noexcept {
++  if (enabled() && gfx::is_offscreen()) {
++    trace('o');
++  }
 +  if (!enabled() || gfx::is_offscreen()) {
 +    return;
 +  }
++  if (g_gxState.projType == GX_ORTHOGRAPHIC && !g_sawPerspective) {
++    trace('f');
++  }
 +  if (g_gxState.projType != GX_ORTHOGRAPHIC) {
++    trace('P');
 +    if (g_inCopyChain) {
 +      // 3D again after copies (a reflection or a second scene): start over.
 +      reset_chain();
@@ -1882,11 +2032,12 @@ index 0000000..5af009f
 +      g_fog[3] = g_gxState.fog.c;
 +    }
 +  } else if (g_sawPerspective) {
++    trace(g_gxState.orthoDrawFillsWidth ? 'W' : 'F');
 +    if (!g_inCopyChain) {
 +      // First flat draw after the 3D scene: most likely the UI starts here.
 +      snapshot();
-+    } else if (++g_flatAfterCopy == 2) {
-+      // The second flat draw after the last copy of the chain: the UI starts here.
++    } else if (++g_flatAfterCopy == kUiFlatAfterCopy) {
++      // The third flat draw after the last copy of the chain: the UI starts here.
 +      snapshot();
 +    }
 +  }
@@ -1896,11 +2047,15 @@ index 0000000..5af009f
 +  if (!enabled() || gfx::is_offscreen() || !g_sawPerspective) {
 +    return;
 +  }
++  trace('C');
 +  if (!g_inCopyChain) {
-+    // First copy after the 3D scene: keep its depth, the copies clear the EFB.
++    // First copy after the 3D scene: keep its depth (and normals when wanted: the AI upscaler finds
++    // the characters with them), the copies clear the EFB.
 +    gfx::ResolvedTargets targets;
-+    if (gfx::resolve_pass_recorded({.color = false, .depth = true}, targets)) {
++    const bool normals = g_normalsWanted.load(std::memory_order_relaxed) != 0;
++    if (gfx::resolve_pass_recorded({.color = false, .depth = true, .normal = normals}, targets)) {
 +      g_chainDepth = targets.depth;
++      g_chainNormal = normals ? targets.normal : wgpu::TextureView{};
 +    }
 +    g_inCopyChain = true;
 +  }
@@ -1918,6 +2073,12 @@ index 0000000..5af009f
 +
 +void before_display_copy(const gfx::ClipRect& rect, const std::array<uint32_t, 3>& copyFilter,
 +                         float copyFilterRowStride) noexcept {
++  if (trace_on() && (!g_traceChanges || g_trace != g_traceLast)) {
++    TraceLog.info("frame {}: {}", g_traceFrame, g_trace);
++    g_traceLast = g_trace;
++  }
++  g_trace.clear();
++  ++g_traceFrame;
 +  if (enabled() && !gfx::is_offscreen() && g_sawPerspective) {
 +    // The frame ends with 3D draws: the scene is all of it.
 +    snapshot();
@@ -3364,6 +3525,20 @@ index 7647439..597c886 100644
      }
    }
    if (!handle) {
+diff --git a/lib/revolution/vi/vi.cpp b/lib/revolution/vi/vi.cpp
+index ccf905f..b122186 100644
+--- a/lib/revolution/vi/vi.cpp
++++ b/lib/revolution/vi/vi.cpp
+@@ -272,6 +272,9 @@ void VISetWindowSize(uint32_t width, uint32_t height) { aurora::window::set_wind
+ void VISetWindowPosition(uint32_t x, uint32_t y) { aurora::window::set_window_position(x, y); }
+ void VICenterWindow() { aurora::window::center_window(); }
+ void VISetFrameBufferScale(float scale) { aurora::window::set_frame_buffer_scale(scale); }
++void VISetUpscalerRenderRatio(float ratio, u32 pictureLines) {
++	aurora::window::set_upscaler_render_ratio(ratio, pictureLines);
++}
+ 
+ void VILockAspectRatio(int width, int height) {
+ 	if (width > 0 && height > 0) {
 diff --git a/lib/webgpu/aa.cpp b/lib/webgpu/aa.cpp
 new file mode 100644
 index 0000000..c3a6766
@@ -4403,16 +4578,18 @@ index 0000000..79468a0
 +} // namespace aurora::webgpu::aa
 diff --git a/lib/webgpu/ai_upscale.cpp b/lib/webgpu/ai_upscale.cpp
 new file mode 100644
-index 0000000..4bd9d99
+index 0000000..0933b4e
 --- /dev/null
 +++ b/lib/webgpu/ai_upscale.cpp
-@@ -0,0 +1,1678 @@
+@@ -0,0 +1,2791 @@
 +#include "ai_upscale.hpp"
 +
++#include "cel.hpp"
 +#include "post.hpp"
 +#include "post_common.hpp"
 +#include "../gx/frame_interpolation.hpp"
 +#include "../internal.hpp"
++#include "../window.hpp"
 +
 +#include <algorithm>
 +#include <array>
@@ -4436,6 +4613,8 @@ index 0000000..4bd9d99
 +#include <d3d12.h>
 +#include <dxgi1_6.h>
 +#include <wrl/client.h>
++#include <SDL3/SDL_properties.h>
++#include <SDL3/SDL_video.h>
 +
 +// AMD FidelityFX API (MIT): the headers are in upscalers/ffx.
 +#include "upscalers/ffx/api/include/ffx_api.h"
@@ -4445,6 +4624,9 @@ index 0000000..4bd9d99
 +// NVIDIA Streamline (MIT): the headers are in upscalers/streamline.
 +#include "upscalers/streamline/sl.h"
 +#include "upscalers/streamline/sl_dlss.h"
++#include "upscalers/streamline/sl_dlss_g.h"
++#include "upscalers/streamline/sl_reflex.h"
++#include "upscalers/streamline/sl_pcl.h"
 +#endif
 +
 +namespace aurora::webgpu::ai_upscale {
@@ -4513,6 +4695,7 @@ index 0000000..4bd9d99
 +    @location(2) motion: vec4<f32>,
 +    @location(3) reactive: vec4<f32>,
 +    @location(4) ui: vec4<f32>,
++    @location(5) lines_motion: vec4<f32>,
 +};
 +
 +@vertex
@@ -4559,33 +4742,63 @@ index 0000000..4bd9d99
 +    }
 +    o.motion = vec4<f32>(motion, 0.0, 0.0);
 +
-+    var reactive = ui;
++    // Debug (AURORA_DLSS_BIAS_ALL): the whole picture marked, to see if the upscaler reads the mask.
++    var reactive = max(ui, u.prev2.z);
++    var character = 0.0;
 +    if (u.scene.w > 0.5) {
 +        let a = textureLoad(normal_tex, sip, 0).a;
 +        if (a > 0.5 && a < 0.8) {
 +            reactive = max(reactive, u.proj2.z);
++            character = 1.0;
++        } else {
++            // A rim of 3 picture pixels around a character: the motion has the camera only, so the
++            // history there still holds where the character was (ghost trail). DLSS reads this mask
++            // as on/off (its guide: a binary mask), so the full value.
++            let step = 3.0 * u.rect.zw * u.pic.zw;
++            for (var k = 0; k < 4; k = k + 1) {
++                let o = vec2<f32>(f32(k & 1) * 2.0 - 1.0, f32(k >> 1u) * 2.0 - 1.0) * step;
++                let q = clamp(vec2<i32>(floor(sp + o)), vec2<i32>(0), size - vec2<i32>(1));
++                let an = textureLoad(normal_tex, q, 0).a;
++                if (an > 0.5 && an < 0.8) {
++                    reactive = max(reactive, u.proj2.z);
++                }
++            }
 +        }
 +    }
 +    o.reactive = vec4<f32>(reactive, 0.0, 0.0, 0.0);
 +    o.ui = vec4<f32>(ui, 0.0, 0.0, 0.0);
++    // Storybook lines: the motion, and the characters (they move on their own: no history there).
++    o.lines_motion = vec4<f32>(motion, character, 0.0);
 +    return o;
 +}
 +)";
 +
 +// WGSL: the upscaled picture, with the UI from the plain (bilinear) upscale of the game picture.
 +struct ComposeUniforms {
-+  float size[4];  // output width, height, 0, 0
++  float size[4];   // output width, height, sharpen peak weight (CAS, 0 = off), sharpen amount
++  float lines[4];  // cel outlines: jitter / input size (uv), on (1) or off (0), post light (1)
++  float ghost[4];  // characters: jitter / input size (uv), on (1) or off (0), 0
 +};
 +
 +constexpr std::string_view kComposeShader = R"(
 +struct ComposeUniforms {
 +    size: vec4<f32>,
++    lines: vec4<f32>,
++    ghost: vec4<f32>,
 +};
 +@group(0) @binding(0) var<uniform> c: ComposeUniforms;
 +@group(0) @binding(1) var up_tex: texture_2d<f32>;
 +@group(0) @binding(2) var src_tex: texture_2d<f32>;
 +@group(0) @binding(3) var ui_tex: texture_2d<f32>;
 +@group(0) @binding(4) var samp: sampler;
++@group(0) @binding(5) var lines_tex: texture_2d<f32>;
++@group(0) @binding(6) var light_tex: texture_2d<f32>;
++@group(0) @binding(7) var trail_tex: texture_2d<f32>;
++
++fn up_px(p: vec2<i32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(up_tex));
++    return textureLoad(up_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
 +
 +@vertex
 +fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
@@ -4596,10 +4809,242 @@ index 0000000..4bd9d99
 +@fragment
 +fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 +    let uv = pos.xy / c.size.xy;
-+    let up = textureLoad(up_tex, vec2<i32>(floor(pos.xy)), 0).rgb;
++    var up = textureLoad(up_tex, vec2<i32>(floor(pos.xy)), 0).rgb;
++    // The player's sharpening (post.cpp CAS), here on the upscaled picture: before the upscaler it
++    // was mostly averaged away. The cross only (b d f h), min/max on the 3x3 as in CAS.
++    if (c.size.z < 0.0) {
++        let p = vec2<i32>(floor(pos.xy));
++        let b = up_px(p + vec2<i32>(0, -1));
++        let d = up_px(p + vec2<i32>(-1, 0));
++        let f = up_px(p + vec2<i32>(1, 0));
++        let h = up_px(p + vec2<i32>(0, 1));
++        var mn = min(min(min(d, up), min(f, b)), h);
++        var mx = max(max(max(d, up), max(f, b)), h);
++        let mn2 = min(min(mn, up_px(p + vec2<i32>(-1, -1))), min(up_px(p + vec2<i32>(1, -1)),
++                      min(up_px(p + vec2<i32>(-1, 1)), up_px(p + vec2<i32>(1, 1)))));
++        let mx2 = max(max(mx, up_px(p + vec2<i32>(-1, -1))), max(up_px(p + vec2<i32>(1, -1)),
++                      max(up_px(p + vec2<i32>(-1, 1)), up_px(p + vec2<i32>(1, 1)))));
++        mn = mn + mn2;
++        mx = mx + mx2;
++        let amp = sqrt(clamp(min(mn, vec3<f32>(2.0) - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0),
++                             vec3<f32>(1.0)));
++        let w = amp * c.size.z;
++        let sharp = clamp((b * w + d * w + f * w + h * w + up) / (vec3<f32>(1.0) + 4.0 * w), vec3<f32>(0.0),
++                          vec3<f32>(1.0));
++        up = mix(up, sharp, c.size.w);
++    }
 +    let plain = textureSampleLevel(src_tex, samp, uv, 0.0).rgb;
 +    let ui = textureSampleLevel(ui_tex, samp, uv, 0.0).r;
-+    return vec4<f32>(mix(up, plain, ui), 1.0);
++    // Characters, and where they were in the last frames: the motion vectors have the camera only,
++    // so the upscaler's history there is a ghost. The current picture (jitter taken off) instead.
++    if (c.ghost.z > 0.5) {
++        let t = textureSampleLevel(trail_tex, samp, uv + c.ghost.xy, 0.0).r;
++        if (t > 0.0) {
++            // Where it is now (t near 1): the current picture. Where it was (the trail fading out):
++            // the upscaler's result kept inside the current 3x3 colours (keeps its smooth edges, loses
++            // the ghost, which is a colour that is not there any more).
++            let st = 1.0 / vec2<f32>(textureDimensions(src_tex));
++            let cuv = uv + c.ghost.xy;
++            var mn = vec3<f32>(1.0);
++            var mx = vec3<f32>(0.0);
++            for (var j = -1; j <= 1; j = j + 1) {
++                for (var i = -1; i <= 1; i = i + 1) {
++                    let s = textureSampleLevel(src_tex, samp, cuv + vec2<f32>(f32(i), f32(j)) * st, 0.0).rgb;
++                    mn = min(mn, s);
++                    mx = max(mx, s);
++                }
++            }
++            up = mix(up, clamp(up, mn, mx), clamp(t * 4.0, 0.0, 1.0));
++            up = mix(up, textureSampleLevel(src_tex, samp, cuv, 0.0).rgb, smoothstep(0.6, 1.0, t));
++        }
++        if (c.ghost.w > 0.5) {
++            // Debug (AURORA_GHOST_DEBUG): the trail in red.
++            return vec4<f32>(mix(up * 0.5, vec3<f32>(1.0, 0.0, 0.0), t), 1.0);
++        }
++    }
++    var o = mix(up, plain, ui);
++    // Storybook outlines, drawn here (not by the upscaler), after the UI mix: the cel pass already
++    // left them out of the UI, and the UI mask here can take a sharp scene edge for UI.
++    if (c.lines.z > 0.5) {
++        let l = textureSampleLevel(lines_tex, samp, uv + c.lines.xy, 0.0);
++        var lc = l.rgb;
++        // The light sun rays and bloom added after the cel pass goes on the lines too (screen blend in
++        // linear light, as on the picture under them).
++        if (c.lines.w > 0.5) {
++            let lt = textureSampleLevel(light_tex, samp, uv + c.lines.xy, 0.0).rgb;
++            let lin = pow(clamp(lc, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
++            lc = pow(lin + lt * (vec3<f32>(1.0) - lin), vec3<f32>(1.0 / 2.2));
++        }
++        o = mix(o, lc, l.a);
++    }
++    return vec4<f32>(o, 1.0);
++}
++
++// DLSS Frame Generation: the UI's opacity at the output size (the same mix as fs_main).
++@fragment
++fn fs_ui(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let ui = textureSampleLevel(ui_tex, samp, pos.xy / c.size.xy, 0.0).r;
++    return vec4<f32>(ui, 0.0, 0.0, 1.0);
++}
++)";
++
++// Storybook outlines (cel.cpp line picture) at the output size, blended with their history (moved
++// by the motion vectors), as the upscaler does for the scene.
++struct LinesUniforms {
++  float out[4];  // output width, height, input width, height
++  float jit[4];  // jitter / input size (uv), reset (1), current weight
++  float dof[4];  // depth of field / tilt-shift blur bound (1), character trail bound (1), last colour (1), 0
++};
++
++constexpr std::string_view kLinesShader = R"(
++struct LinesUniforms {
++    out: vec4<f32>,
++    jit: vec4<f32>,
++    dof: vec4<f32>,
++};
++@group(0) @binding(0) var<uniform> u: LinesUniforms;
++@group(0) @binding(1) var lines_tex: texture_2d<f32>;
++@group(0) @binding(2) var prev_tex: texture_2d<f32>;
++@group(0) @binding(3) var motion_tex: texture_2d<f32>;
++@group(0) @binding(4) var samp: sampler;
++@group(0) @binding(5) var coc_tex: texture_2d<f32>;
++@group(0) @binding(6) var trail_tex: texture_2d<f32>;
++@group(0) @binding(7) var colour_tex: texture_2d<f32>;
++@group(0) @binding(8) var prev_colour_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let uv = pos.xy / u.out.xy;
++    let luv = uv + u.jit.xy;
++    var cur = textureSampleLevel(lines_tex, samp, luv, 0.0);
++    // Depth of field / tilt-shift blurred the picture before the upscaler: the outlines fade there
++    // as a blurred line would.
++    if (u.dof.x > 0.5) {
++        let csize = vec2<i32>(textureDimensions(coc_tex));
++        let cp = clamp(vec2<i32>(floor(luv * vec2<f32>(csize))), vec2<i32>(0), csize - vec2<i32>(1));
++        let r = textureLoad(coc_tex, cp, 0).r;
++        // A line about 1.5 pixels wide keeps about 1.5 / (1.5 + 2r) of its contrast once blurred.
++        cur.a = cur.a * 1.5 / (1.5 + 2.0 * max(r - 0.25, 0.0));
++    }
++    if (u.jit.z > 0.5) {
++        return cur;
++    }
++    let isize = vec2<i32>(u.out.zw);
++    let ip = clamp(vec2<i32>(floor(luv * u.out.zw)), vec2<i32>(0), isize - vec2<i32>(1));
++    let m = textureLoad(motion_tex, ip, 0);
++    let mv = m.xy;
++    let puv = uv + mv / u.out.zw;
++    // Characters move on their own (the motion has the camera only): their lines are this frame's.
++    var character = m.z;
++    let t = 1.0 / u.out.zw;
++    for (var k = 0; k < 4; k = k + 1) {
++        let o = vec2<f32>(f32(k & 1) * 2.0 - 1.0, f32(k >> 1u) * 2.0 - 1.0) * 2.0;
++        let q = clamp(vec2<i32>(floor(luv * u.out.zw + o)), vec2<i32>(0), isize - vec2<i32>(1));
++        character = max(character, textureLoad(motion_tex, q, 0).z);
++    }
++    // Where a character is or was in the last frames (kTrailShader): its old lines are a ghost.
++    if (u.dof.y > 0.5) {
++        character = max(character, textureLoad(trail_tex, ip, 0).r * 2.0);
++    }
++    // Something moved here on its own (a rigid part of a character, a door, an effect): the picture
++    // is not inside last frame's 3x3 colours around where this pixel was. The jitter alone keeps it
++    // inside. Then the old lines here are a ghost.
++    if (u.dof.z > 0.5) {
++        let c = textureLoad(colour_tex, ip, 0).rgb;
++        let pp = vec2<i32>(floor(vec2<f32>(ip) + 0.5 + mv));
++        var mn = vec3<f32>(1.0);
++        var mx = vec3<f32>(0.0);
++        for (var j = -1; j <= 1; j = j + 1) {
++            for (var i = -1; i <= 1; i = i + 1) {
++                let q = clamp(pp + vec2<i32>(i, j), vec2<i32>(0), isize - vec2<i32>(1));
++                let pc = textureLoad(prev_colour_tex, q, 0).rgb;
++                mn = min(mn, pc);
++                mx = max(mx, pc);
++            }
++        }
++        let out3 = max(max(c - mx, mn - c), vec3<f32>(0.0));
++        character = max(character, smoothstep(0.03, 0.08, max(max(out3.r, out3.g), out3.b)) * 2.0);
++    }
++    if (character > 0.5 || any(puv < vec2<f32>(0.0)) || any(puv > vec2<f32>(1.0))) {
++        return cur;
++    }
++    var h = textureSampleLevel(prev_tex, samp, puv, 0.0);
++    // The history keeps to the lines near this pixel now: no line stays where something covers it
++    // now (a character walked in front), and no trail.
++    var lo = cur.a;
++    var hi = cur.a;
++    for (var j = -1; j <= 1; j = j + 1) {
++        for (var i = -1; i <= 1; i = i + 1) {
++            let a = textureSampleLevel(lines_tex, samp, luv + vec2<f32>(f32(i), f32(j)) * t, 0.0).a;
++            lo = min(lo, a);
++            hi = max(hi, a);
++        }
++    }
++    // A still camera: thin lines that come and go with the jitter keep their history (less shimmer);
++    // characters are left out above. A moving camera: the history keeps to the lines near now.
++    let keep = 1.0 - smoothstep(0.1, 0.4, length(mv));
++    h.a = mix(clamp(h.a, lo, hi), h.a, keep);
++    let a = mix(h.a, cur.a, u.jit.w);
++    // The line colour follows the current frame (fades, paper grain).
++    return vec4<f32>(cur.rgb, a);
++}
++)";
++
++// Characters and their trail at the input size (R8): this frame's characters (2 pixels wider), and
++// the last trail moved by the camera motion, fading out over a few frames.
++constexpr std::string_view kTrailShader = R"(
++@group(0) @binding(0) var motion_tex: texture_2d<f32>;
++@group(0) @binding(1) var prev_tex: texture_2d<f32>;
++@group(0) @binding(2) var colour_tex: texture_2d<f32>;
++@group(0) @binding(3) var prev_colour_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++// Something moved here on its own: the colour is outside last frame's 3x3 colours around where the
++// pixel was (camera motion). The jitter alone keeps it inside. (Without the last colour, the same
++// texture is bound twice and nothing is found.)
++fn moved(p: vec2<i32>, mv: vec2<f32>, size: vec2<i32>) -> f32 {
++    let c = textureLoad(colour_tex, p, 0).rgb;
++    let pp = vec2<i32>(floor(vec2<f32>(p) + 0.5 + mv));
++    var mn = vec3<f32>(1.0);
++    var mx = vec3<f32>(0.0);
++    for (var j = -1; j <= 1; j = j + 1) {
++        for (var i = -1; i <= 1; i = i + 1) {
++            let q = clamp(pp + vec2<i32>(i, j), vec2<i32>(0), size - vec2<i32>(1));
++            let pc = textureLoad(prev_colour_tex, q, 0).rgb;
++            mn = min(mn, pc);
++            mx = max(mx, pc);
++        }
++    }
++    let o = max(max(c - mx, mn - c), vec3<f32>(0.0));
++    return smoothstep(0.03, 0.08, max(max(o.r, o.g), o.b));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<i32>(textureDimensions(motion_tex));
++    let p = vec2<i32>(floor(pos.xy));
++    let m = textureLoad(motion_tex, p, 0);
++    var c = max(m.z, moved(p, m.xy, size));
++    for (var k = 0; k < 8; k = k + 1) {
++        let a = f32(k) * 0.7854;
++        let q = clamp(p + vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * 2.0)), vec2<i32>(0), size - vec2<i32>(1));
++        c = max(c, textureLoad(motion_tex, q, 0).z);
++    }
++    let pp = clamp(vec2<i32>(floor(pos.xy + m.xy)), vec2<i32>(0), size - vec2<i32>(1));
++    // Fades out over about 20 frames: the upscaler keeps a ghost in its history for a while.
++    let t = max(c, textureLoad(prev_tex, pp, 0).r * 0.9 - 0.01);
++    return vec4<f32>(max(t, 0.0), 0.0, 0.0, 1.0);
 +}
 +)";
 +
@@ -5087,7 +5532,7 @@ index 0000000..4bd9d99
 +  }
 +  std::string name() const override { return m_name; }
 +
-+private:
++  // Public: the frame generation code (further down) uses Streamline's state too.
 +  static void identity4(float* m) {
 +    std::fill(m, m + 16, 0.f);
 +    m[0] = m[5] = m[10] = m[15] = 1.f;
@@ -5163,9 +5608,14 @@ index 0000000..4bd9d99
 +      return false;
 +    }
 +    get_proc(m_module, "slGetFeatureVersion", featureVersion);
++    get_proc(m_module, "slSetFeatureLoaded", m_setFeatureLoaded);
++    m_featureFunction = featureFunction;
 +    static const std::wstring s_dir = dir;
 +    static const wchar_t* s_paths[] = {s_dir.c_str()};
-+    static const sl::Feature s_features[] = {sl::kFeatureDLSS};
++    // DLSS Frame Generation and the Reflex / PC Latency markers it needs: loaded, then DLSS-G is
++    // unloaded until its swapchain is made (fg_configure), so no other swapchain gets it.
++    static const sl::Feature s_features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex,
++                                             sl::kFeaturePCL};
 +    sl::Preferences prefs{};
 +    prefs.showConsole = false;
 +    // Streamline's messages in our log (AURORA_SL_LOG=1: all of them).
@@ -5187,7 +5637,7 @@ index 0000000..4bd9d99
 +    prefs.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
 +                  sl::PreferenceFlags::eDisableDebugText | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 +    prefs.featuresToLoad = s_features;
-+    prefs.numFeaturesToLoad = 1;
++    prefs.numFeaturesToLoad = static_cast<uint32_t>(std::size(s_features));
 +    prefs.applicationId = 0;
 +    prefs.engine = sl::EngineType::eCustom;
 +    prefs.engineVersion = "1.0";
@@ -5202,6 +5652,9 @@ index 0000000..4bd9d99
 +      if (const auto r = setDevice(device); r != sl::Result::eOk) {
 +        m_error = error = fmt::format("DLSS: slSetD3DDevice failed ({})", static_cast<int>(r));
 +        return false;
++      }
++      if (m_setFeatureLoaded != nullptr) {
++        m_setFeatureLoaded(sl::kFeatureDLSS_G, false);
 +      }
 +    }
 +    sl::AdapterInfo adapter{};
@@ -5243,6 +5696,10 @@ index 0000000..4bd9d99
 +  static inline PFun_slEvaluateFeature* m_evaluate = nullptr;
 +  static inline PFun_slFreeResources* m_freeResources = nullptr;
 +  static inline PFun_slDLSSSetOptions* m_setOptions = nullptr;
++  static inline PFun_slSetFeatureLoaded* m_setFeatureLoaded = nullptr;
++  static inline PFun_slGetFeatureFunction* m_featureFunction = nullptr;
++  // True while the frame generation swapchain presents (it then does Streamline's bookkeeping).
++  static inline bool m_fgPresents = false;
 +  // Streamline's frame bookkeeping (presentCommon) runs in its Present hook; Dawn presents on its
 +  // own, so a small swapchain of ours on a hidden window takes a Present each frame (nothing is
 +  // shown).
@@ -5250,8 +5707,8 @@ index 0000000..4bd9d99
 +  static inline IDXGISwapChain1* m_swapchain = nullptr;
 +  static inline bool m_swapchainFailed = false;
 +
-+public:
-+  void each_frame(ID3D12CommandQueue* queue) override {
++  // The hidden swapchain (made before DLSS-G is loaded, so DLSS-G never takes it).
++  static void ensure_hidden_swapchain(ID3D12CommandQueue* queue) {
 +    if (m_swapchain == nullptr && !m_swapchainFailed) {
 +      m_swapchainFailed = true;
 +      PFun_slUpgradeInterface* upgrade = nullptr;
@@ -5294,7 +5751,10 @@ index 0000000..4bd9d99
 +      }
 +      proxyFactory->Release();
 +    }
-+    if (m_swapchain != nullptr) {
++  }
++  void each_frame(ID3D12CommandQueue* queue) override {
++    ensure_hidden_swapchain(queue);
++    if (m_swapchain != nullptr && !m_fgPresents) {
 +      // A real present (a test present does not reach Streamline's hook); the window is never shown.
 +      m_swapchain->Present(0, 0);
 +    }
@@ -5353,6 +5813,24 @@ index 0000000..4bd9d99
 +  Shared color, depth, motion, reactive, output;
 +  post::Target ui;
 +  post::Target composed;
++  // Storybook outlines drawn after the upscaler: a copy of the motion (Dawn only), and their own
++  // history at the output size, so the lines do not shimmer with the jitter.
++  post::Target linesMotion;
++  // Characters and where they were (kTrailShader), ping-pong at the input size.
++  std::array<post::Target, 2> trail;
++  uint32_t trailCurrent = 0;
++  bool trailValid = false;
++  wgpu::BindGroupLayout trailLayout;
++  wgpu::RenderPipeline trailPipeline;
++  std::array<post::Target, 2> linesHistory;
++  // The upscaler's input of the last frame (lines pass: something moved on its own).
++  post::Target prevColour;
++  bool prevColourValid = false;
++  uint32_t linesCurrent = 0;
++  bool linesHistoryValid = false;
++  wgpu::BindGroupLayout linesLayout;
++  wgpu::RenderPipeline linesPipeline;
++  wgpu::Buffer linesUniforms;
 +  uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
 +
 +  int kind = 0;
@@ -5543,6 +6021,7 @@ index 0000000..4bd9d99
 +    return false;
 +  }
 +  s.ui.ensure("AI upscaler UI", inW, inH, wgpu::TextureFormat::R8Unorm);
++  s.linesMotion.ensure("AI upscaler lines motion", inW, inH, wgpu::TextureFormat::RGBA16Float);
 +  s.inW = inW;
 +  s.inH = inH;
 +  s.outW = outW;
@@ -5572,6 +6051,7 @@ index 0000000..4bd9d99
 +        wgpu::ColorTargetState{.format = wgpu::TextureFormat::RG16Float},
 +        wgpu::ColorTargetState{.format = wgpu::TextureFormat::R8Unorm},
 +        wgpu::ColorTargetState{.format = wgpu::TextureFormat::R8Unorm},
++        wgpu::ColorTargetState{.format = wgpu::TextureFormat::RGBA16Float},
 +    };
 +    const wgpu::FragmentState fragment{
 +        .module = module, .entryPoint = "fs_main", .targetCount = targets.size(), .targets = targets.data()};
@@ -5591,8 +6071,26 @@ index 0000000..4bd9d99
 +    s.composeLayout = post::make_layout(
 +        "AI upscaler compose layout",
 +        std::array{post::uniform_entry(0), post::texture_entry(1), post::texture_entry(2, true),
-+                   post::texture_entry(3, true), post::sampler_entry(4)});
++                   post::texture_entry(3, true), post::sampler_entry(4), post::texture_entry(5, true),
++                   post::texture_entry(6, true), post::texture_entry(7, true)});
 +    s.composeUniforms = post::make_uniforms("AI upscaler compose uniforms", sizeof(ComposeUniforms));
++  }
++  if (!s.trailLayout) {
++    s.trailLayout = post::make_layout("AI upscaler trail layout",
++                                      std::array{post::texture_entry(0), post::texture_entry(1),
++                                                 post::texture_entry(2), post::texture_entry(3)});
++    s.trailPipeline = post::make_pipeline("AI upscaler trail", kTrailShader, s.trailLayout,
++                                          wgpu::TextureFormat::R8Unorm);
++  }
++  if (!s.linesLayout) {
++    s.linesLayout = post::make_layout("AI upscaler lines layout",
++                                      std::array{post::uniform_entry(0), post::texture_entry(1, true),
++                                                 post::texture_entry(2, true), post::texture_entry(3),
++                                                 post::sampler_entry(4), post::texture_entry(5), post::texture_entry(6),
++                                                 post::texture_entry(7), post::texture_entry(8)});
++    s.linesPipeline = post::make_pipeline("AI upscaler lines", kLinesShader, s.linesLayout,
++                                          wgpu::TextureFormat::RGBA8Unorm);
++    s.linesUniforms = post::make_uniforms("AI upscaler lines uniforms", sizeof(LinesUniforms));
 +  }
 +  if (!s.composePipeline || s.composeFormat != composeFormat) {
 +    s.composePipeline = post::make_pipeline("AI upscaler compose", kComposeShader, s.composeLayout, composeFormat);
@@ -5715,19 +6213,663 @@ index 0000000..4bd9d99
 +    }
 +  }
 +}
++
++// ---------------------------------------------------------------------------------------------
++// DLSS Frame Generation (Streamline DLSS-G). Dawn's surface is unconfigured (like the HDR
++// output): Dawn renders the finished frame (picture, UI, F10 overlay; HDR: the HDR10 pass) into a
++// window-sized texture shared with our D3D12 device, and our queue copies it into the back buffer
++// of a swapchain made through Streamline's proxy factory, so its Present goes to DLSS-G, which
++// adds the generated frames. Depth and motion vectors are the DLSS inputs (same frame token).
++struct FgState {
++  std::atomic<bool> active{false};
++  // Settings that failed: no new try until they change.
++  bool failed = false;
++  int failedMode = 0;
++  bool failedHdr = false;
++  HWND hwnd = nullptr;
++  IDXGISwapChain3* swapchain = nullptr;  // Streamline's proxy
++  bool tearing = false;
++  bool hdr10 = false;
++  uint32_t width = 0, height = 0;
++  wgpu::TextureFormat wgpuFormat = wgpu::TextureFormat::Undefined;
++  Shared target;  // the frame from Dawn, window size
++  Shared ui;      // UI opacity at the output size (SDR only)
++  uint32_t uiW = 0, uiH = 0;
++  wgpu::RenderPipeline uiPipeline;
++  std::array<ComPtr<ID3D12CommandAllocator>, 3> allocators;
++  std::array<uint64_t, 3> allocatorValues{};
++  ComPtr<ID3D12GraphicsCommandList> list;
++  uint32_t nextAllocator = 0;
++  PFun_slDLSSGSetOptions* setOptions = nullptr;
++  PFun_slDLSSGGetState* getState = nullptr;
++  PFun_slPCLSetMarker* marker = nullptr;
++  PFun_slReflexSetOptions* reflexOptions = nullptr;
++  uint32_t maxFrames = 1;
++  bool dynamicSupported = false;
++  bool vsyncSupported = false;
++  // This frame, from apply() to present: the DLSS frame and its sizes.
++  bool sceneReady = false;
++  uint32_t sceneIndex = 0;
++  uint32_t inW = 0, inH = 0, outW = 0, outH = 0;
++  float vx = 0.f, vy = 0.f;
++  int appliedMode = -1;  // the DLSSG options last set (-1: none yet)
++  uint32_t appliedFrames = 0;
++  uint32_t matchFrames = 0;
++  uint64_t lastStateCheck = 0;
++  std::string status;
++};
++FgState g_fg;
++std::mutex g_fgStatusMutex;
++std::string g_fgStatus;
++
++void set_fg_status(std::string text) {
++  std::lock_guard lock(g_fgStatusMutex);
++  g_fgStatus = std::move(text);
++}
++
++HWND fg_window_hwnd() noexcept {
++  SDL_Window* window = window::get_sdl_window();
++  if (window == nullptr) {
++    return nullptr;
++  }
++  return static_cast<HWND>(
++      SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
++}
++
++DXGI_FORMAT fg_dxgi_format(wgpu::TextureFormat format) noexcept {
++  switch (format) {
++  case wgpu::TextureFormat::BGRA8Unorm:
++    return DXGI_FORMAT_B8G8R8A8_UNORM;
++  case wgpu::TextureFormat::RGBA8Unorm:
++    return DXGI_FORMAT_R8G8B8A8_UNORM;
++  case wgpu::TextureFormat::RGB10A2Unorm:
++    return DXGI_FORMAT_R10G10B10A2_UNORM;
++  default:
++    return DXGI_FORMAT_UNKNOWN;
++  }
++}
++
++sl::FrameToken* fg_token(uint32_t index) {
++  sl::FrameToken* token = nullptr;
++  if (DlssBackend::m_newFrameToken == nullptr || DlssBackend::m_newFrameToken(token, &index) != sl::Result::eOk) {
++    return nullptr;
++  }
++  return token;
++}
++
++void fg_marker(sl::PCLMarker marker, const sl::FrameToken* token) {
++  if (g_fg.marker != nullptr && token != nullptr) {
++    g_fg.marker(marker, *token);
++  }
++}
++
++// Wanted frame generation mode from the settings: 0 off, 1..3 = 2x..4x, 4 = match the screen,
++// 5 = NVIDIA dynamic, 6 = 5x, 7 = 6x.
++int fg_setting() noexcept {
++  const AuroraPostSettings current = post::settings();
++  return current.upscaler == 2 ? current.frameGeneration : 0;
++}
++
++void fg_release_swapchain() {
++  auto& f = g_fg;
++  if (f.swapchain == nullptr && !f.target.texture) {
++    return;
++  }
++  wait_idle();
++  if (f.setOptions != nullptr && f.swapchain != nullptr) {
++    sl::DLSSGOptions off{};
++    off.mode = sl::DLSSGMode::eOff;
++    f.setOptions(sl::ViewportHandle(0), off);
++  }
++  if (DlssBackend::m_setTag != nullptr && f.swapchain != nullptr) {
++    // Null tags: Streamline lets go of our resources.
++    if (sl::FrameToken* token = fg_token(g_state.frameIndex++)) {
++      const std::array tags{
++          sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent),
++          sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent),
++          sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent),
++          sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eValidUntilPresent),
++      };
++      DlssBackend::m_setTag(*token, sl::ViewportHandle(0), tags.data(), static_cast<uint32_t>(tags.size()), nullptr);
++    }
++  }
++  if (f.target.open) {
++    end_access(f.target);
++    g_state.pendingWaits.clear();
++  }
++  f.target.reset();
++  f.ui.reset();
++  f.uiW = f.uiH = 0;
++  if (f.swapchain != nullptr) {
++    f.swapchain->Release();
++    f.swapchain = nullptr;
++  }
++  if (DlssBackend::m_freeResources != nullptr) {
++    DlssBackend::m_freeResources(sl::kFeatureDLSS_G, sl::ViewportHandle(0));
++  }
++  if (DlssBackend::m_setFeatureLoaded != nullptr) {
++    DlssBackend::m_setFeatureLoaded(sl::kFeatureDLSS_G, false);
++  }
++  DlssBackend::m_fgPresents = false;
++  f.appliedMode = -1;
++  f.sceneReady = false;
++  f.width = f.height = 0;
++}
++
++bool fg_fail(int mode, bool hdr10, const std::string& why) {
++  Log.warn("Frame generation: {}", why);
++  set_fg_status(fmt::format("Frame generation off: {}", why));
++  fg_release_swapchain();
++  g_fg.failed = true;
++  g_fg.failedMode = mode;
++  g_fg.failedHdr = hdr10;
++  g_fg.active.store(false, std::memory_order_release);
++  return false;
++}
++
++void fg_read_state() {
++  auto& f = g_fg;
++  if (f.getState == nullptr) return;
++  sl::DLSSGState state{};
++  if (f.getState(sl::ViewportHandle(0), state, nullptr) != sl::Result::eOk) return;
++  f.maxFrames = std::max(1u, state.numFramesToGenerateMax);
++  f.dynamicSupported = state.bIsDynamicMFGSupported == sl::Boolean::eTrue;
++  f.vsyncSupported = state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
++  std::string text;
++  const int mode = fg_setting();
++  if (state.status != sl::DLSSGStatus::eOk) {
++    const auto st = static_cast<uint32_t>(state.status);
++    std::string why;
++    if (st & static_cast<uint32_t>(sl::DLSSGStatus::eFailResolutionTooLow)) why += " resolution too low;";
++    if (st & static_cast<uint32_t>(sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime)) why += " Reflex not detected;";
++    if (st & static_cast<uint32_t>(sl::DLSSGStatus::eFailHDRFormatNotSupported)) why += " HDR format not supported;";
++    if (st & static_cast<uint32_t>(sl::DLSSGStatus::eFailCommonConstantsInvalid)) why += " camera data not valid;";
++    if (st & static_cast<uint32_t>(sl::DLSSGStatus::eFailGetCurrentBackBufferIndexNotCalled)) why += " back buffer index;";
++    if (why.empty()) why = fmt::format(" status {}", st);
++    why.pop_back();
++    text = fmt::format("Frame generation: error,{}", why);
++  } else if (f.appliedMode == static_cast<int>(sl::DLSSGMode::eOff) || f.appliedMode < 0) {
++    text = "Frame generation: waiting for the 3D scene (off in menus)";
++  } else if (f.appliedMode == static_cast<int>(sl::DLSSGMode::eDynamic)) {
++    text = fmt::format("Frame generation: dynamic, up to {}x, {} frames shown per game frame", f.maxFrames + 1,
++                       state.numFramesActuallyPresented);
++  } else {
++    text = fmt::format("Frame generation: {}x{}, {} frames shown per game frame", f.appliedFrames + 1,
++                       mode == 5 ? " (dynamic is not supported: driver 595.41 or newer?)"
++                       : mode == 4 ? " (matches the screen)"
++                                   : "",
++                       state.numFramesActuallyPresented);
++  }
++  if (mode == 4 && f.matchFrames == 0 && state.status == sl::DLSSGStatus::eOk) {
++    text = "Frame generation: off, the screen is not faster than the game's frame rate";
++  }
++  if (text != f.status) {
++    Log.info("{}", text);
++    f.status = text;
++  }
++  set_fg_status(std::move(text));
++}
++
++bool fg_configure_impl(uint32_t width, uint32_t height, bool hdr10) {
++  auto& f = g_fg;
++  auto& s = g_state;
++  const int mode = fg_setting();
++  if (mode == 0 || width == 0 || height == 0) {
++    return false;
++  }
++  if (g_backendType != wgpu::BackendType::D3D12) {
++    return fg_fail(mode, hdr10, "needs Direct3D 12 (Display > Graphics API)");
++  }
++  if (!g_device.HasFeature(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle) ||
++      !g_device.HasFeature(wgpu::FeatureName::SharedFenceDXGISharedHandle)) {
++    return fg_fail(mode, hdr10, "the GPU device has no texture sharing");
++  }
++  std::string error;
++  if (!create_device(error)) {
++    return fg_fail(mode, hdr10, error);
++  }
++  if (!DlssBackend::init(s.device.Get(), error)) {
++    return fg_fail(mode, hdr10, error);
++  }
++  HWND hwnd = fg_window_hwnd();
++  if (hwnd == nullptr) {
++    return fg_fail(mode, hdr10, "no window");
++  }
++  const wgpu::TextureFormat wgpuFormat =
++      hdr10 ? wgpu::TextureFormat::RGB10A2Unorm : g_graphicsConfig.surfaceConfiguration.format;
++  const DXGI_FORMAT format = fg_dxgi_format(wgpuFormat);
++  if (format == DXGI_FORMAT_UNKNOWN) {
++    return fg_fail(mode, hdr10, "the window's colour format is not supported");
++  }
++  if (f.swapchain != nullptr && f.hwnd == hwnd && f.width == width && f.height == height && f.hdr10 == hdr10) {
++    f.active.store(true, std::memory_order_release);
++    return true;
++  }
++  // DLSS-G must be off while the window and its swapchain change.
++  fg_release_swapchain();
++  if (f.setOptions == nullptr) {
++    void* fn = nullptr;
++    const auto get = [&](sl::Feature feature, const char* name) -> void* {
++      fn = nullptr;
++      if (DlssBackend::m_featureFunction == nullptr || DlssBackend::m_featureFunction(feature, name, fn) != sl::Result::eOk) {
++        return nullptr;
++      }
++      return fn;
++    };
++    f.setOptions = reinterpret_cast<PFun_slDLSSGSetOptions*>(get(sl::kFeatureDLSS_G, "slDLSSGSetOptions"));
++    f.getState = reinterpret_cast<PFun_slDLSSGGetState*>(get(sl::kFeatureDLSS_G, "slDLSSGGetState"));
++    f.marker = reinterpret_cast<PFun_slPCLSetMarker*>(get(sl::kFeaturePCL, "slPCLSetMarker"));
++    f.reflexOptions = reinterpret_cast<PFun_slReflexSetOptions*>(get(sl::kFeatureReflex, "slReflexSetOptions"));
++    if (f.setOptions == nullptr || f.getState == nullptr || f.marker == nullptr || f.reflexOptions == nullptr) {
++      f.setOptions = nullptr;
++      return fg_fail(mode, hdr10,
++                     "DLSS-G or Reflex is not loaded (sl.dlss_g.dll, nvngx_dlssg.dll, sl.reflex.dll and sl.pcl.dll "
++                     "in the upscalers folder?)");
++    }
++  }
++  {
++    PFun_slIsFeatureSupported* supported = nullptr;
++    if (get_proc(DlssBackend::m_module, "slIsFeatureSupported", supported)) {
++      sl::AdapterInfo adapter{};
++      LUID luid = s.device->GetAdapterLuid();
++      adapter.deviceLUID = reinterpret_cast<uint8_t*>(&luid);
++      adapter.deviceLUIDSizeInBytes = sizeof(luid);
++      if (const auto r = supported(sl::kFeatureDLSS_G, adapter); r != sl::Result::eOk) {
++        return fg_fail(mode, hdr10,
++                       fmt::format("not supported on this PC ({}; RTX 40 or 50 GPU and Hardware-accelerated GPU "
++                                   "Scheduling needed)",
++                                   static_cast<int>(r)));
++      }
++    }
++  }
++  // The hidden swapchain first: it must not get DLSS-G.
++  DlssBackend::ensure_hidden_swapchain(s.queue.Get());
++  if (DlssBackend::m_setFeatureLoaded == nullptr ||
++      DlssBackend::m_setFeatureLoaded(sl::kFeatureDLSS_G, true) != sl::Result::eOk) {
++    return fg_fail(mode, hdr10, "slSetFeatureLoaded failed");
++  }
++  PFun_slUpgradeInterface* upgrade = nullptr;
++  ComPtr<IDXGIFactory2> factory;
++  if (!get_proc(DlssBackend::m_module, "slUpgradeInterface", upgrade) ||
++      FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
++    return fg_fail(mode, hdr10, "DXGI factory failed");
++  }
++  {
++    ComPtr<IDXGIFactory5> factory5;
++    BOOL tearing = FALSE;
++    f.tearing = SUCCEEDED(factory.As(&factory5)) &&
++                SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) &&
++                tearing == TRUE;
++  }
++  factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
++  void* proxy = factory.Get();
++  factory->AddRef();  // slUpgradeInterface takes over the reference it is given
++  if (upgrade(&proxy) != sl::Result::eOk) {
++    factory->Release();
++    return fg_fail(mode, hdr10, "slUpgradeInterface failed");
++  }
++  auto* proxyFactory = static_cast<IDXGIFactory2*>(proxy);
++  const DXGI_SWAP_CHAIN_DESC1 desc{
++      .Width = width,
++      .Height = height,
++      .Format = format,
++      .Stereo = FALSE,
++      .SampleDesc = {.Count = 1, .Quality = 0},
++      .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
++      .BufferCount = 3,
++      .Scaling = DXGI_SCALING_STRETCH,
++      .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
++      .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
++      .Flags = f.tearing ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u,
++  };
++  IDXGISwapChain1* swapchain1 = nullptr;
++  const HRESULT hr = proxyFactory->CreateSwapChainForHwnd(s.queue.Get(), hwnd, &desc, nullptr, nullptr, &swapchain1);
++  proxyFactory->Release();
++  if (FAILED(hr) || swapchain1 == nullptr) {
++    return fg_fail(mode, hdr10, fmt::format("swapchain failed ({:08x})", static_cast<uint32_t>(hr)));
++  }
++  const HRESULT qi = swapchain1->QueryInterface(IID_PPV_ARGS(&f.swapchain));
++  swapchain1->Release();
++  if (FAILED(qi) || f.swapchain == nullptr) {
++    f.swapchain = nullptr;
++    return fg_fail(mode, hdr10, "IDXGISwapChain3 missing");
++  }
++  f.hwnd = hwnd;
++  f.width = width;
++  f.height = height;
++  f.hdr10 = hdr10;
++  f.wgpuFormat = wgpuFormat;
++  if (hdr10 && FAILED(f.swapchain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))) {
++    return fg_fail(mode, hdr10, "HDR10 colour space failed");
++  }
++  if (!make_shared(f.target, "Frame generation target", width, height, format, wgpuFormat,
++                   D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, wgpu::TextureUsage::RenderAttachment)) {
++    return fg_fail(mode, hdr10, "shared texture failed");
++  }
++  if (!f.list) {
++    for (auto& a : f.allocators) {
++      if (FAILED(s.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)))) {
++        return fg_fail(mode, hdr10, "CreateCommandAllocator failed");
++      }
++    }
++    if (FAILED(s.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.allocators[0].Get(), nullptr,
++                                           IID_PPV_ARGS(&f.list)))) {
++      return fg_fail(mode, hdr10, "CreateCommandList failed");
++    }
++    f.list->Close();
++  }
++  sl::ReflexOptions reflex{};
++  reflex.mode = sl::ReflexMode::eLowLatency;
++  f.reflexOptions(reflex);
++  fg_read_state();
++  f.failed = false;
++  f.appliedMode = -1;
++  DlssBackend::m_fgPresents = true;
++  f.active.store(true, std::memory_order_release);
++  Log.info("DLSS Frame Generation on: {}x{} {}, up to {}x, dynamic {}, VSync {}", width, height,
++           hdr10 ? "HDR10" : "SDR", f.maxFrames + 1, f.dynamicSupported ? "yes" : "no",
++           f.vsyncSupported ? "yes" : "no");
++  return true;
++}
++
++// apply(): the UI opacity at the output size, in the prep encoder (SDR only).
++void fg_encode_ui(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& source, uint32_t outW, uint32_t outH) {
++  auto& f = g_fg;
++  auto& s = g_state;
++  if (f.uiW != outW || f.uiH != outH || !f.ui.texture) {
++    f.uiW = f.uiH = 0;
++    if (!make_shared(f.ui, "Frame generation UI", outW, outH, DXGI_FORMAT_R8_UNORM, wgpu::TextureFormat::R8Unorm,
++                     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, wgpu::TextureUsage::RenderAttachment)) {
++      f.ui.reset();
++      return;
++    }
++    f.uiW = outW;
++    f.uiH = outH;
++  }
++  if (!f.uiPipeline) {
++    f.uiPipeline = post::make_pipeline("Frame generation UI", kComposeShader, s.composeLayout,
++                                       wgpu::TextureFormat::R8Unorm, "fs_ui");
++  }
++  if (!begin_access(f.ui, false)) {
++    return;
++  }
++  const ComposeUniforms compose{.size = {static_cast<float>(outW), static_cast<float>(outH), 0.f, 0.f}};
++  g_queue.WriteBuffer(s.composeUniforms, 0, &compose, sizeof(compose));
++  post::draw_fullscreen(encoder, "Frame generation UI", f.ui.view, f.uiPipeline,
++                        post::make_bind_group("Frame generation UI", s.composeLayout,
++                                              std::array{
++                                                  wgpu::BindGroupEntry{.binding = 0, .buffer = s.composeUniforms,
++                                                                       .size = sizeof(ComposeUniforms)},
++                                                  wgpu::BindGroupEntry{.binding = 1, .textureView = source},
++                                                  wgpu::BindGroupEntry{.binding = 2, .textureView = source},
++                                                  wgpu::BindGroupEntry{.binding = 3, .textureView = s.ui.view},
++                                                  wgpu::BindGroupEntry{.binding = 4, .sampler = post::linear_sampler()},
++                                                  wgpu::BindGroupEntry{.binding = 5, .textureView = s.ui.view},
++                                                  wgpu::BindGroupEntry{.binding = 6, .textureView = s.ui.view},
++                                                  wgpu::BindGroupEntry{.binding = 7, .textureView = s.ui.view},
++                                              }));
++}
++
++bool fg_present_impl(bool vsync, uint64_t gameIntervalNanos) {
++  auto& f = g_fg;
++  auto& s = g_state;
++  if (!f.target.open || f.swapchain == nullptr) {
++    return false;
++  }
++  end_access(f.target);
++  for (const auto& [fence, value] : s.pendingWaits) {
++    s.queue->Wait(fence, value);
++  }
++  s.pendingWaits.clear();
++  const uint32_t slot = f.nextAllocator++ % f.allocators.size();
++  if (s.fence->GetCompletedValue() < f.allocatorValues[slot]) {
++    s.fence->SetEventOnCompletion(f.allocatorValues[slot], s.fenceEvent);
++    WaitForSingleObject(s.fenceEvent, 2000);
++  }
++  f.allocators[slot]->Reset();
++  f.list->Reset(f.allocators[slot].Get(), nullptr);
++  const UINT index = f.swapchain->GetCurrentBackBufferIndex();
++  ComPtr<ID3D12Resource> back;
++  const bool haveBack = SUCCEEDED(f.swapchain->GetBuffer(index, IID_PPV_ARGS(&back)));
++  if (haveBack) {
++    transition(f.list.Get(), {back.Get()}, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
++    f.list->CopyResource(back.Get(), f.target.resource.Get());
++    transition(f.list.Get(), {back.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
++  }
++  f.list->Close();
++  ID3D12CommandList* lists[] = {f.list.Get()};
++  s.queue->ExecuteCommandLists(1, lists);
++  if (!haveBack) {
++    s.queue->Signal(s.fence.Get(), ++s.fenceValue);
++    f.allocatorValues[slot] = s.fenceValue;
++    Log.warn("Frame generation: GetBuffer failed");
++    return false;
++  }
++
++  // Streamline: this frame's inputs and mode, then the present (DLSS-G adds the generated frames).
++  const int mode = fg_setting();
++  const bool on = f.sceneReady && mode > 0;
++  sl::FrameToken* token = nullptr;
++  if (f.sceneReady) {
++    token = fg_token(f.sceneIndex);
++  } else {
++    token = fg_token(s.frameIndex++);
++    fg_marker(sl::PCLMarker::eSimulationStart, token);
++    fg_marker(sl::PCLMarker::eSimulationEnd, token);
++    fg_marker(sl::PCLMarker::eRenderSubmitStart, token);
++    fg_marker(sl::PCLMarker::eRenderSubmitEnd, token);
++  }
++  const sl::ViewportHandle viewport(0);
++  if (token != nullptr && on && DlssBackend::m_setTag != nullptr) {
++    const auto common = static_cast<uint32_t>(D3D12_RESOURCE_STATE_COMMON);
++    sl::Resource depth(sl::ResourceType::eTex2d, s.depth.resource.Get(), common);
++    sl::Resource motion(sl::ResourceType::eTex2d, s.motion.resource.Get(), common);
++    sl::Resource hudless(sl::ResourceType::eTex2d, s.output.resource.Get(), common);
++    sl::Resource ui(sl::ResourceType::eTex2d, f.ui.resource.Get(), common);
++    const sl::Extent inExtent{0, 0, f.inW, f.inH};
++    const sl::Extent outExtent{0, 0, f.outW, f.outH};
++    const sl::Extent backExtent{static_cast<uint32_t>(std::max(0.f, f.vy)), static_cast<uint32_t>(std::max(0.f, f.vx)),
++                                f.outW, f.outH};
++    const bool withUi = !f.hdr10 && f.ui.resource && f.uiW == f.outW && f.uiH == f.outH && s.output.resource;
++    std::vector<sl::ResourceTag> tags{
++        sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &inExtent),
++        sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &inExtent),
++        sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle{}, &backExtent),
++    };
++    if (withUi) {
++      tags.emplace_back(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &outExtent);
++      tags.emplace_back(&ui, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eValidUntilPresent, &outExtent);
++    }
++    if (const auto r = DlssBackend::m_setTag(*token, viewport, tags.data(), static_cast<uint32_t>(tags.size()), nullptr);
++        r != sl::Result::eOk) {
++      Log.warn("Frame generation: slSetTagForFrame failed ({})", static_cast<int>(r));
++    }
++  }
++  sl::DLSSGMode wantedMode = sl::DLSSGMode::eOff;
++  uint32_t frames = 1;
++  // Match screen: game frame + generated frames = the screen's refresh (240 Hz, 60 FPS: 4x), never
++  // more, so the game keeps its own frame rate (its speed follows it).
++  uint32_t matchFrames = 0;
++  {
++    const uint64_t refresh = window::refresh_period_nanos();
++    if (refresh != 0 && gameIntervalNanos != 0) {
++      const double ratio = static_cast<double>(gameIntervalNanos) / static_cast<double>(refresh);
++      matchFrames = static_cast<uint32_t>(std::max(0.0, std::floor(ratio + 0.05) - 1.0));
++    }
++    f.matchFrames = matchFrames;
++  }
++  if (on) {
++    if (mode == 5 && f.dynamicSupported) {
++      wantedMode = sl::DLSSGMode::eDynamic;
++      frames = f.maxFrames;
++    } else if (mode == 4 || mode == 5) {
++      frames = std::min(matchFrames, f.maxFrames);
++      wantedMode = frames > 0 ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
++      frames = std::max(frames, 1u);
++    } else {
++      // 1..3 = 2x..4x, 6 = 5x, 7 = 6x (DLSS 4.5 on RTX 50).
++      const uint32_t wanted = mode <= 3 ? static_cast<uint32_t>(mode) : static_cast<uint32_t>(mode - 2);
++      wantedMode = sl::DLSSGMode::eOn;
++      frames = std::clamp(wanted, 1u, f.maxFrames);
++    }
++  }
++  if (static_cast<int>(wantedMode) != f.appliedMode || frames != f.appliedFrames) {
++    sl::DLSSGOptions options{};
++    options.mode = wantedMode;
++    options.numFramesToGenerate = frames;
++    options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
++    options.dynamicTargetFrameRate = 0.f;  // dynamic: the screen's refresh rate
++    if (const auto r = f.setOptions(viewport, options); r != sl::Result::eOk) {
++      Log.warn("Frame generation: slDLSSGSetOptions failed ({})", static_cast<int>(r));
++    } else {
++      if (f.appliedMode < 0 || (f.appliedMode == 0) != (wantedMode == sl::DLSSGMode::eOff)) {
++        Log.info("Frame generation mode {} ({} frames)", static_cast<int>(wantedMode), frames);
++      }
++      f.appliedMode = static_cast<int>(wantedMode);
++      f.appliedFrames = frames;
++    }
++  }
++  // Debug AURORA_FG_SYNC=0/1: the sync interval whatever VSync says.
++  static const int forcedSync = [] {
++    const char* v = std::getenv("AURORA_FG_SYNC");
++    return v != nullptr && (v[0] == '0' || v[0] == '1') ? v[0] - '0' : -1;
++  }();
++  const UINT sync = forcedSync >= 0 ? static_cast<UINT>(forcedSync) : (vsync && f.vsyncSupported ? 1u : 0u);
++  const UINT flags = sync == 0 && f.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
++  fg_marker(sl::PCLMarker::ePresentStart, token);
++  const HRESULT hr = f.swapchain->Present(sync, flags);
++  fg_marker(sl::PCLMarker::ePresentEnd, token);
++  // Dawn's next writes (the target, the depth and motion of the next frame) wait for this.
++  s.queue->Signal(s.fence.Get(), ++s.fenceValue);
++  f.allocatorValues[slot] = s.fenceValue;
++  f.sceneReady = false;
++  const uint64_t now = static_cast<uint64_t>(GetTickCount64());
++  if (now - f.lastStateCheck > 1000) {
++    f.lastStateCheck = now;
++    fg_read_state();
++  }
++  if (FAILED(hr)) {
++    Log.warn("Frame generation present failed: {:08x}", static_cast<uint32_t>(hr));
++    return false;
++  }
++  if (mode == 0) {
++    window::push_custom_event(window::CustomEvent::RefreshSurface);
++  }
++  return true;
++}
 +#endif
 +} // namespace
 +
 +std::string status() {
-+  std::lock_guard lock(g_statusMutex);
-+  return g_status;
++  std::string text;
++  {
++    std::lock_guard lock(g_statusMutex);
++    text = g_status;
++  }
++#if defined(_WIN32)
++  if (fg_setting() != 0) {
++    std::lock_guard lock(g_fgStatusMutex);
++    if (!g_fgStatus.empty()) {
++      text += "\n" + g_fgStatus;
++    }
++  }
++#endif
++  return text;
 +}
++
++bool fg_wanted() noexcept {
++#if defined(_WIN32)
++  const int mode = fg_setting();
++  if (mode == 0) {
++    std::lock_guard lock(g_fgStatusMutex);
++    g_fgStatus.clear();
++    return false;
++  }
++  if (g_backendType != wgpu::BackendType::D3D12) {
++    set_fg_status("Frame generation off: needs Direct3D 12 (Display > Graphics API)");
++    return false;
++  }
++  if (g_fg.failed && g_fg.failedMode == mode) {
++    return false;  // failed with these settings: no new try until they change
++  }
++  return true;
++#else
++  return false;
++#endif
++}
++
++bool fg_active() noexcept {
++#if defined(_WIN32)
++  return g_fg.active.load(std::memory_order_acquire);
++#else
++  return false;
++#endif
++}
++
++bool fg_configure(uint32_t width, uint32_t height, bool hdr10) noexcept {
++#if defined(_WIN32)
++  return fg_configure_impl(width, height, hdr10);
++#else
++  (void)width;
++  (void)height;
++  (void)hdr10;
++  return false;
++#endif
++}
++
++void fg_release() noexcept {
++#if defined(_WIN32)
++  if (g_fg.active.load()) {
++    Log.info("DLSS Frame Generation off");
++  }
++  g_fg.active.store(false, std::memory_order_release);
++  fg_release_swapchain();
++#endif
++}
++
++bool fg_acquire(wgpu::TextureView& view) noexcept {
++#if defined(_WIN32)
++  auto& f = g_fg;
++  if (!f.active.load(std::memory_order_acquire) || !f.target.texture) {
++    return false;
++  }
++  if (!f.target.open && !begin_access(f.target, false)) {
++    Log.warn("Frame generation: BeginAccess failed");
++    return false;
++  }
++  view = f.target.view;
++  return true;
++#else
++  (void)view;
++  return false;
++#endif
++}
++
++bool fg_present(bool vsync, uint64_t gameIntervalNanos) noexcept {
++#if defined(_WIN32)
++  return fg_present_impl(vsync, gameIntervalNanos);
++#else
++  (void)vsync;
++  (void)gameIntervalNanos;
++  return false;
++#endif
++}
++
++bool fg_needs_reconfigure() noexcept { return fg_wanted() != fg_active(); }
++
++namespace {
++// The upscaler made the last frame's picture (and so did the player's sharpening, after it).
++bool g_composedLastFrame = false;
++} // namespace
++
++bool sharpens_after() noexcept { return g_composedLastFrame; }
 +
 +TextureWithSampler apply(wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
 +                         const TextureWithSampler& original, const Viewport& viewport,
 +                         const gx::cel_scene::SceneFrame& scene) noexcept {
 +  const AuroraPostSettings current = post::settings();
 +  const int kind = current.upscaler;
++  g_composedLastFrame = false;
 +#if defined(_WIN32)
 +  auto& s = g_state;
 +  // Last frame's output: Dawn is done with it once this frame's commands go after it.
@@ -5843,9 +6985,9 @@ index 0000000..4bd9d99
 +               static_cast<float>(scene.rect.width > 0 ? scene.rect.width : scene.width),
 +               static_cast<float>(scene.rect.height > 0 ? scene.rect.height : scene.height)},
 +      .proj = {pr[0], pr[1], pr[2], pr[3]},
-+      .proj2 = {pr[4], pr[5], 0.35f, 0.f},
++      .proj2 = {pr[4], pr[5], 1.f, 0.f},
 +      .prev = {pr[0], pr[1], pr[2], pr[3]},
-+      .prev2 = {pr[4], pr[5], 0.f, 0.f},
++      .prev2 = {pr[4], pr[5], std::getenv("AURORA_DLSS_BIAS_ALL") != nullptr ? 1.f : 0.f, 0.f},
 +      .jit = {scene.jittered ? scene.jitter[0] : 0.f, scene.jittered ? scene.jitter[1] : 0.f, 0.f, 0.f},
 +      .d0 = {1.f, 0.f, 0.f, 0.f},
 +      .d1 = {0.f, 1.f, 0.f, 0.f},
@@ -5884,7 +7026,7 @@ index 0000000..4bd9d99
 +          .view = view, .loadOp = wgpu::LoadOp::Clear, .storeOp = wgpu::StoreOp::Store, .clearValue = {0, 0, 0, 0}};
 +    };
 +    const std::array attachments{attachment(s.color.view), attachment(s.depth.view), attachment(s.motion.view),
-+                                 attachment(s.reactive.view), attachment(s.ui.view)};
++                                 attachment(s.reactive.view), attachment(s.ui.view), attachment(s.linesMotion.view)};
 +    const wgpu::RenderPassDescriptor descriptor{
 +        .label = "AI upscaler prep pass",
 +        .colorAttachmentCount = attachments.size(),
@@ -5895,6 +7037,12 @@ index 0000000..4bd9d99
 +    pass.SetBindGroup(0, prepGroup, 0, nullptr);
 +    pass.Draw(3);
 +    pass.End();
++  }
++  // DLSS Frame Generation: the UI's opacity at the output size (SDR; with HDR the frame is HDR10
++  // and DLSS-G gets only the depth and the motion).
++  const bool fgFrame = kind == 2 && g_fg.active.load(std::memory_order_acquire);
++  if (fgFrame && !g_fg.hdr10) {
++    fg_encode_ui(encoder, source.view, outW, outH);
 +  }
 +  {
 +    const wgpu::CommandBufferDescriptor bufferDescriptor{.label = "Before AI upscaler"};
@@ -5907,6 +7055,7 @@ index 0000000..4bd9d99
 +  end_access(s.depth);
 +  end_access(s.motion);
 +  end_access(s.reactive);
++  end_access(g_fg.ui);
 +
 +  // --- D3D12: the upscaler.
 +  const auto now = std::chrono::steady_clock::now();
@@ -5986,6 +7135,11 @@ index 0000000..4bd9d99
 +  }
 +  s.pendingWaits.clear();
 +  std::string why;
++  // Reflex / PC Latency markers for DLSS-G (one frame token: these, the constants and the present).
++  sl::FrameToken* fgToken = fgFrame ? fg_token(frame.frameIndex) : nullptr;
++  fg_marker(sl::PCLMarker::eSimulationStart, fgToken);
++  fg_marker(sl::PCLMarker::eSimulationEnd, fgToken);
++  fg_marker(sl::PCLMarker::eRenderSubmitStart, fgToken);
 +  s.backend->each_frame(s.queue.Get());
 +  const bool ok = s.backend->evaluate(frame, why);
 +  transition(s.list.Get(), {inputs[0], inputs[1], inputs[2], inputs[3]}, readState, D3D12_RESOURCE_STATE_COMMON);
@@ -5996,6 +7150,17 @@ index 0000000..4bd9d99
 +  s.queue->ExecuteCommandLists(1, lists);
 +  s.queue->Signal(s.fence.Get(), ++s.fenceValue);
 +  s.allocatorValues[slot] = s.fenceValue;
++  fg_marker(sl::PCLMarker::eRenderSubmitEnd, fgToken);
++  if (ok && fgToken != nullptr) {
++    g_fg.sceneReady = true;
++    g_fg.sceneIndex = frame.frameIndex;
++    g_fg.inW = inW;
++    g_fg.inH = inH;
++    g_fg.outW = outW;
++    g_fg.outH = outH;
++    g_fg.vx = viewport.left;
++    g_fg.vy = viewport.top;
++  }
 +  // Next frame's motion.
 +  s.hasPrev = true;
 +  std::copy(pr, pr + 6, s.prevProj);
@@ -6016,7 +7181,115 @@ index 0000000..4bd9d99
 +  }
 +  ensure_pipelines(source.format);
 +  s.composed.ensure("AI upscaler result", outW, outH, source.format);
-+  const ComposeUniforms compose{.size = {static_cast<float>(outW), static_cast<float>(outH), 0.f, 0.f}};
++  // Characters' trail (ghosting fix), when the characters are known (normal buffer).
++  static const bool ghostFix = [] {
++    const char* v = std::getenv("AURORA_GHOST_FIX");
++    return v == nullptr || v[0] != '0';
++  }();
++  const bool colourOk = s.prevColourValid && s.prevColour.width == inW && s.prevColour.height == inH &&
++                        s.prevColour.format == source.format;
++  const bool withTrail = ghostFix && (scene.normal != nullptr || colourOk);
++  if (withTrail) {
++    const uint32_t prev = s.trailCurrent;
++    const uint32_t cur = 1 - prev;
++    for (auto& t : s.trail) {
++      if (t.width != inW || t.height != inH) {
++        s.trailValid = false;
++      }
++      t.ensure("AI upscaler trail", inW, inH, wgpu::TextureFormat::R8Unorm);
++    }
++    if (!s.trailValid || frame.reset) {
++      // An empty last trail: this frame's characters only.
++      const wgpu::RenderPassColorAttachment clear{.view = s.trail[prev].view,
++                                                  .loadOp = wgpu::LoadOp::Clear,
++                                                  .storeOp = wgpu::StoreOp::Store,
++                                                  .clearValue = {0.0, 0.0, 0.0, 1.0}};
++      const wgpu::RenderPassDescriptor pass{.label = "AI upscaler trail clear", .colorAttachmentCount = 1,
++                                            .colorAttachments = &clear};
++      encoder.BeginRenderPass(&pass).End();
++    }
++    post::draw_fullscreen(encoder, "AI upscaler trail", s.trail[cur].view, s.trailPipeline,
++                          post::make_bind_group("AI upscaler trail", s.trailLayout,
++                                                std::array{
++                                                    wgpu::BindGroupEntry{.binding = 0, .textureView = s.linesMotion.view},
++                                                    wgpu::BindGroupEntry{.binding = 1, .textureView = s.trail[prev].view},
++                                                    wgpu::BindGroupEntry{.binding = 2, .textureView = source.view},
++                                                    wgpu::BindGroupEntry{.binding = 3,
++                                                                         .textureView = colourOk ? s.prevColour.view
++                                                                                                 : source.view},
++                                                }));
++    s.trailCurrent = cur;
++    s.trailValid = true;
++  } else {
++    s.trailValid = false;
++  }
++  const cel::DeferredLines lines = cel::take_deferred_lines();
++  const bool withLines = lines.pending && lines.width == inW && lines.height == inH;
++  wgpu::TextureView linesView;
++  if (withLines) {
++    const uint32_t prev = s.linesCurrent;
++    const uint32_t cur = 1 - prev;
++    for (auto& t : s.linesHistory) {
++      if (t.width != outW || t.height != outH) {
++        s.linesHistoryValid = false;
++      }
++      t.ensure("AI upscaler lines history", outW, outH, wgpu::TextureFormat::RGBA8Unorm);
++    }
++    const LinesUniforms lu{
++        .out = {static_cast<float>(outW), static_cast<float>(outH), static_cast<float>(inW), static_cast<float>(inH)},
++        .jit = {lines.jitter[0] / static_cast<float>(inW), lines.jitter[1] / static_cast<float>(inH),
++                s.linesHistoryValid && !frame.reset ? 0.f : 1.f, 0.12f},
++        .dof = {post::dof_coc() ? 1.f : 0.f, withTrail ? 1.f : 0.f, colourOk ? 1.f : 0.f, 0.f},
++    };
++    g_queue.WriteBuffer(s.linesUniforms, 0, &lu, sizeof(lu));
++    post::draw_fullscreen(encoder, "AI upscaler lines", s.linesHistory[cur].view, s.linesPipeline,
++                          post::make_bind_group("AI upscaler lines", s.linesLayout,
++                                                std::array{
++                                                    wgpu::BindGroupEntry{.binding = 0, .buffer = s.linesUniforms,
++                                                                         .size = sizeof(LinesUniforms)},
++                                                    wgpu::BindGroupEntry{.binding = 1, .textureView = lines.view},
++                                                    wgpu::BindGroupEntry{.binding = 2,
++                                                                         .textureView = s.linesHistory[prev].view},
++                                                    wgpu::BindGroupEntry{.binding = 3, .textureView = s.linesMotion.view},
++                                                    wgpu::BindGroupEntry{.binding = 4, .sampler = post::linear_sampler()},
++                                                    wgpu::BindGroupEntry{.binding = 5,
++                                                                         .textureView = post::dof_coc()
++                                                                                            ? post::dof_coc()
++                                                                                            : s.linesMotion.view},
++                                                    wgpu::BindGroupEntry{.binding = 6,
++                                                                         .textureView = withTrail
++                                                                                            ? s.trail[s.trailCurrent].view
++                                                                                            : s.linesMotion.view},
++                                                    wgpu::BindGroupEntry{.binding = 7, .textureView = source.view},
++                                                    wgpu::BindGroupEntry{.binding = 8,
++                                                                         .textureView = colourOk ? s.prevColour.view
++                                                                                                 : source.view},
++                                                }));
++    s.linesCurrent = cur;
++    s.linesHistoryValid = true;
++    linesView = s.linesHistory[cur].view;
++  } else {
++    s.linesHistoryValid = false;
++  }
++  // This frame's input, for the next frame's tests (trail and lines: something moved on its own).
++  s.prevColour.ensure("AI upscaler last input", inW, inH, source.format);
++  if (source.texture && source.size.width == inW && source.size.height == inH) {
++    const wgpu::TexelCopyTextureInfo from{.texture = source.texture};
++    const wgpu::TexelCopyTextureInfo to{.texture = s.prevColour.texture};
++    const wgpu::Extent3D extent{inW, inH, 1};
++    encoder.CopyTextureToTexture(&from, &to, &extent);
++    s.prevColourValid = true;
++  } else {
++    s.prevColourValid = false;
++  }
++  const ComposeUniforms compose{
++      .size = {static_cast<float>(outW), static_cast<float>(outH),
++               current.sharpen > 0.f ? -1.f / (8.f + (5.f - 8.f) * std::clamp(current.sharpen, 0.f, 1.f)) : 0.f,
++               std::min(1.f, current.sharpen * 2.f + 0.25f)},
++      .lines = {0.f, 0.f, withLines ? 1.f : 0.f, withLines && post::lines_light() ? 1.f : 0.f},
++      .ghost = {frame.jitterX / static_cast<float>(inW), frame.jitterY / static_cast<float>(inH), withTrail ? 1.f : 0.f,
++                std::getenv("AURORA_GHOST_DEBUG") != nullptr ? 1.f : 0.f},
++  };
 +  g_queue.WriteBuffer(s.composeUniforms, 0, &compose, sizeof(compose));
 +  post::draw_fullscreen(encoder, "AI upscaler compose", s.composed.view, s.composePipeline,
 +                        post::make_bind_group("AI upscaler compose", s.composeLayout,
@@ -6027,9 +7300,20 @@ index 0000000..4bd9d99
 +                                                  wgpu::BindGroupEntry{.binding = 2, .textureView = source.view},
 +                                                  wgpu::BindGroupEntry{.binding = 3, .textureView = s.ui.view},
 +                                                  wgpu::BindGroupEntry{.binding = 4, .sampler = post::linear_sampler()},
++                                                  wgpu::BindGroupEntry{.binding = 5,
++                                                                       .textureView = withLines ? linesView : s.ui.view},
++                                                  wgpu::BindGroupEntry{.binding = 6,
++                                                                       .textureView = withLines && post::lines_light()
++                                                                                          ? post::lines_light()
++                                                                                          : s.ui.view},
++                                                  wgpu::BindGroupEntry{.binding = 7,
++                                                                       .textureView = withTrail
++                                                                                          ? s.trail[s.trailCurrent].view
++                                                                                          : s.ui.view},
 +                                              }));
 +  set_status(fmt::format("{}: {}x{} -> {}x{} ({}){}", s.backend->name(), inW, inH, outW, outH,
 +                         kQualityNames[static_cast<size_t>(quality)], scene.hasView ? "" : ", no camera"));
++  g_composedLastFrame = true;
 +  return s.composed.as_source(source.sampler);
 +#else
 +  (void)encoder;
@@ -6046,6 +7330,10 @@ index 0000000..4bd9d99
 +void shutdown() noexcept {
 +#if defined(_WIN32)
 +  auto& s = g_state;
++  fg_release();
++  g_fg.uiPipeline = {};
++  g_fg.list.Reset();
++  for (auto& a : g_fg.allocators) a.Reset();
 +  wait_idle();
 +  s.backend.reset();
 +  release_textures();
@@ -6087,10 +7375,10 @@ index 0000000..4bd9d99
 +}
 diff --git a/lib/webgpu/ai_upscale.hpp b/lib/webgpu/ai_upscale.hpp
 new file mode 100644
-index 0000000..e96f654
+index 0000000..7c2efb9
 --- /dev/null
 +++ b/lib/webgpu/ai_upscale.hpp
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,57 @@
 +#pragma once
 +
 +// LifeKing temporal upscalers: NVIDIA DLSS (through Streamline), AMD FSR 3.1 and FSR 4 (FidelityFX
@@ -6128,20 +7416,43 @@ index 0000000..e96f654
 +
 +void shutdown() noexcept;
 +
++// True when the AI upscaler made the last picture: it then does the player's sharpening on its
++// output (post::apply leaves it out).
++bool sharpens_after() noexcept;
++
++// DLSS Frame Generation (Streamline DLSS-G, with DLSS on Direct3D 12): like the HDR output, Dawn's
++// surface is unconfigured and the frame goes into a texture that a swapchain of ours presents
++// through DLSS-G. gpu.cpp: fg_wanted() before a (re)configure, then fg_configure (false: Dawn's
++// surface stays) or fg_release. aurora.cpp, per present: fg_acquire (the frame's target: SDR, or the
++// HDR10 pass's target when hdr10), then fg_present.
++bool fg_wanted() noexcept;
++bool fg_active() noexcept;
++bool fg_configure(uint32_t width, uint32_t height, bool hdr10) noexcept;
++void fg_release() noexcept;
++bool fg_acquire(wgpu::TextureView& view) noexcept;
++// gameIntervalNanos: the game's frame period (its target), for the "match the screen" mode.
++bool fg_present(bool vsync, uint64_t gameIntervalNanos) noexcept;
++// After any present: the setting changed, the surface must be configured again.
++bool fg_needs_reconfigure() noexcept;
++
 +} // namespace aurora::webgpu::ai_upscale
 diff --git a/lib/webgpu/cel.cpp b/lib/webgpu/cel.cpp
 new file mode 100644
-index 0000000..2f2fa7b
+index 0000000..7bf167b
 --- /dev/null
 +++ b/lib/webgpu/cel.cpp
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,905 @@
 +#include "cel.hpp"
 +
 +#include "../internal.hpp"
++#include "ai_upscale.hpp"
++#include "post.hpp"
++#include "post_common.hpp"
 +
 +#include <algorithm>
 +#include <array>
 +#include <cmath>
++#include <cstdlib>
 +#include <mutex>
 +#include <string_view>
 +
@@ -6176,6 +7487,7 @@ index 0000000..2f2fa7b
 +constexpr uint32_t FlagScene = 1u;   // the 3D scene snapshot is bound
 +constexpr uint32_t FlagDepth = 2u;   // its depth is bound
 +constexpr uint32_t FlagKeepUi = 4u;  // leave the UI as it is
++constexpr uint32_t FlagDeferLines = 8u;  // the outlines go to the line picture, drawn after the AI upscaler
 +
 +struct Uniforms {
 +  float outSize[2];
@@ -6191,7 +7503,7 @@ index 0000000..2f2fa7b
 +  uint32_t pad[3];
 +  float style[4];   // hatching, paper, warmth, vignette
 +  float style2[4];  // watercolour, line detail, texture detail, pencil animation (drawings a second)
-+  float style3[4];  // time in seconds, unused, unused, unused
++  float style3[4];  // time in seconds, jitter x, y (picture pixels, the 3D scene's shift), unused
 +  float fog[4];     // the scene's GX fog: type (0 = none), a, b, c (see aa.cpp)
 +};
 +static_assert(sizeof(Uniforms) == 160);
@@ -6352,14 +7664,49 @@ index 0000000..2f2fa7b
 +    return line * gap;
 +}
 +
-+@fragment
-+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-+    let fp = pos.xy;
-+    let shown = load_final(fp);
-+    let hatching = u.style.x;
++// Paper, watercolour, warmth and vignette: the last touches, on the picture and on the line colour.
++fn finish(c_in: vec3<f32>, q: vec2<f32>, fp: vec2<f32>) -> vec3<f32> {
++    var cel = c_in;
 +    let paper = u.style.y;
 +    let warmth = u.style.z;
 +    let vignette = u.style.w;
++    let watercolour = u.style2.x;
++    // Paper: a cream tint in the light parts, ink never fully black, and a light grain.
++    if (paper > 0.001) {
++        let cream = vec3<f32>(1.0, 0.955, 0.86);
++        cel = cel * mix(vec3<f32>(1.0), cream, paper * 0.6) + vec3<f32>(0.035, 0.028, 0.018) * paper;
++        let grain = vnoise(q * 1.3) * 0.6 + vnoise(q * 4.3) * 0.4;
++        cel = cel * (1.0 + (grain - 0.5) * 0.16 * paper);
++    }
++    // Watercolour: a little paler, as paint on paper.
++    cel = mix(cel, vec3<f32>(1.0, 0.97, 0.9), 0.1 * watercolour);
++    // Warm colours: a little less saturation, more amber.
++    if (warmth > 0.001) {
++        cel = mix(cel, vec3<f32>(luma(cel)), 0.15 * warmth);
++        cel = cel * vec3<f32>(1.0 + 0.07 * warmth, 1.0 + 0.015 * warmth, 1.0 - 0.10 * warmth);
++    }
++    // A warm, darker edge around the picture.
++    if (vignette > 0.001) {
++        let aspect = u.out_size.x / u.out_size.y;
++        let c = (fp / u.out_size - 0.5) * vec2<f32>(aspect, 1.0);
++        let d = length(c) / length(vec2<f32>(aspect, 1.0) * 0.5);
++        let v = smoothstep(0.5, 1.05, d) * vignette;
++        cel = cel * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.30, 0.20), v);
++    }
++    return clamp(cel, vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++struct FsOut {
++    @location(0) colour: vec4<f32>,
++    // With an AI upscaler: the outline (rgb its colour, a its amount), drawn after the upscaler.
++    @location(1) lines: vec4<f32>,
++};
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> FsOut {
++    let fp = pos.xy;
++    let shown = load_final(fp);
++    let hatching = u.style.x;
 +    let watercolour = u.style2.x;
 +    let detail = u.style2.y;
 +    // Pixels of the game's own 480-line picture: the grain and strokes keep their size at any scale.
@@ -6370,7 +7717,9 @@ index 0000000..2f2fa7b
 +    if (u.style2.w > 0.0) {
 +        drawing = floor(u.style3.x * u.style2.w);
 +    }
-+    let q = fp / px + vec2<f32>(hash2(vec2<f32>(drawing, 3.7)), hash2(vec2<f32>(drawing, 9.1))) * 97.0;
++    // DLSS / FSR / XeSS shift the 3D scene a sub-pixel each frame: the strokes, the grain and the
++    // watercolour edge move with it, so the upscaler sees them fixed on the scene (no wobble).
++    let q = (fp - u.style3.yz) / px + vec2<f32>(hash2(vec2<f32>(drawing, 3.7)), hash2(vec2<f32>(drawing, 9.1))) * 97.0;
 +
 +    // Watercolour: the colour spreads a little past the lines.
 +    let bleed = (vec2<f32>(vnoise(q * 0.45), vnoise(q * 0.45 + vec2<f32>(19.7, 3.1))) - 0.5) * 3.0 * watercolour * px;
@@ -6430,7 +7779,13 @@ index 0000000..2f2fa7b
 +    }
 +    // A hand-drawn line is not even: its strength changes along it.
 +    let pressure = mix(1.0, 0.55 + 0.6 * vnoise(q * 0.3), min(watercolour + hatching, 1.0));
-+    cel = mix(cel, u.outline.rgb, clamp(edge * u.outline.a * pressure, 0.0, 1.0));
++    let line = clamp(edge * u.outline.a * pressure, 0.0, 1.0);
++    // DLSS / FSR / XeSS: thin lines that change with the jitter are taken as noise and smoothed away
++    // (the small lines in the trees). They are drawn on the upscaled picture instead.
++    let deferLines = (u.flags & 8u) != 0u;
++    if (!deferLines) {
++        cel = mix(cel, u.outline.rgb, line);
++    }
 +
 +    // Pencil hatching in the shadows: one direction in the shade, a second one in the dark.
 +    if (hatching > 0.001) {
@@ -6440,30 +7795,14 @@ index 0000000..2f2fa7b
 +        cel = mix(cel, u.outline.rgb, max(h1, h2) * hatching * 0.6);
 +    }
 +
-+    // Paper: a cream tint in the light parts, ink never fully black, and a light grain.
-+    if (paper > 0.001) {
-+        let cream = vec3<f32>(1.0, 0.955, 0.86);
-+        cel = cel * mix(vec3<f32>(1.0), cream, paper * 0.6) + vec3<f32>(0.035, 0.028, 0.018) * paper;
-+        let grain = vnoise(q * 1.3) * 0.6 + vnoise(q * 4.3) * 0.4;
-+        cel = cel * (1.0 + (grain - 0.5) * 0.16 * paper);
++    cel = finish(cel, q, fp);
++    var lineColour = finish(u.outline.rgb, q, fp);
++    var lineAmount = 0.0;
++    if (deferLines) {
++        lineAmount = line;
 +    }
-+    // Watercolour: a little paler, as paint on paper.
-+    cel = mix(cel, vec3<f32>(1.0, 0.97, 0.9), 0.1 * watercolour);
-+    // Warm colours: a little less saturation, more amber.
-+    if (warmth > 0.001) {
-+        cel = mix(cel, vec3<f32>(luma(cel)), 0.15 * warmth);
-+        cel = cel * vec3<f32>(1.0 + 0.07 * warmth, 1.0 + 0.015 * warmth, 1.0 - 0.10 * warmth);
-+    }
-+    // A warm, darker edge around the picture.
-+    if (vignette > 0.001) {
-+        let aspect = u.out_size.x / u.out_size.y;
-+        let c = (fp / u.out_size - 0.5) * vec2<f32>(aspect, 1.0);
-+        let d = length(c) / length(vec2<f32>(aspect, 1.0) * 0.5);
-+        let v = smoothstep(0.5, 1.05, d) * vignette;
-+        cel = cel * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.30, 0.20), v);
-+    }
-+    cel = clamp(cel, vec3<f32>(0.0), vec3<f32>(1.0));
 +
++    var debugUi = vec3<f32>(0.0);
 +    if ((u.flags & 5u) == 5u) {
 +        // Keep the UI: where the shown picture differs from the scene, the UI was drawn on top.
 +        let sp = scene_pos(fp);
@@ -6535,8 +7874,24 @@ index 0000000..2f2fa7b
 +        let p_under = clamp(scene * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
 +        let cel_under = clamp(cel * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
 +        let d = abs(shown - p_under);
-+        let ui = smoothstep(0.03, 0.08, max(max(d.r, d.g), d.b));
++        var dm = max(max(d.r, d.g), d.b);
++        // A sharp edge of the scene (a tree on the sky) can be a pixel off between the shown picture
++        // and the snapshot (the game's last pass, the copy filter): it is not UI when a scene pixel
++        // next to it matches. Real UI differs from all of them.
++        if (dm > 0.03) {
++            let st = u.rect.zw / u.out_size;
++            for (var kk = 0; kk < 8; kk = kk + 1) {
++                let a = f32(kk) * 0.7854;
++                let n = clamp(load_scene(sp + vec2<f32>(cos(a), sin(a)) * st * 1.5) * k + b, vec3<f32>(0.0),
++                              vec3<f32>(1.0));
++                let dn = abs(shown - n);
++                dm = min(dm, max(max(dn.r, dn.g), dn.b));
++            }
++        }
++        let ui = smoothstep(0.03, 0.08, dm);
 +        var ui_pixel = shown;
++        // How much of the cel picture a see-through box shows (0: none, the UI covers it).
++        var box_t = 0.0;
 +        if (ui > 0.0) {
 +            // A translucent box (a text box): shown = scene * t + c, with t and c nearly the same
 +            // in a small area. Fit them on 5x5 points around the pixel (two passes, the letters
@@ -6620,13 +7975,68 @@ index 0000000..2f2fa7b
 +                }
 +                if (!near_text) {
 +                    ui_pixel = clamp(shown + (cel_under - p_under) * t, vec3<f32>(0.0), vec3<f32>(1.0));
++                    box_t = t;
 +                }
 +            }
 +        }
 +        // The fade goes on top of the cel picture, and the UI stays as it is.
 +        cel = mix(cel_under, ui_pixel, ui);
++        // A fade (k < 1) changes the lines as the picture (colour x k + b, as the game's fade does to
++        // the scene); their amount stays, so they do not go before the picture does.
++        // UI for the outlines only where the pixels around are UI too: a scene edge that is a pixel
++        // off between the two pictures is a thin rim, real UI (letters, boxes) is wider.
++        var uiCore = ui;
++        for (var kk = 0; kk < 4 && uiCore > 0.0; kk = kk + 1) {
++            let o = vec2<f32>(f32(kk & 1) * 2.0 - 1.0, f32(kk >> 1u) * 2.0 - 1.0) * 1.5;
++            let q2 = clamp(fp + o, vec2<f32>(0.5), u.out_size - 0.5);
++            let s2 = clamp(load_scene(scene_pos(q2)) * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
++            let d2 = abs(load_final(q2) - s2);
++            uiCore = min(uiCore, smoothstep(0.03, 0.08, max(max(d2.r, d2.g), d2.b)));
++        }
++        lineAmount = lineAmount * mix(1.0, box_t, uiCore);
++        // In a clear fade (to white, too) the lines take b as well; a small b while k stays near 1 is
++        // the fit's noise with the jitter (it turned the outlines pale), so none there.
++        lineColour = clamp(lineColour * k + b * smoothstep(0.02, 0.08, 1.0 - k), vec3<f32>(0.0), vec3<f32>(1.0));
++        // Behind a see-through box or a light glow drawn after the scene (a sun shaft, a haze), the
++        // line takes the box's light too: here the cel picture without lines gets
++        // shown + (cel - scene) * t, a line gets the same with the outline colour in place of cel.
++        if (deferLines && box_t > 0.0) {
++            let boxed = clamp(ui_pixel + lineColour - cel_under, vec3<f32>(0.0), vec3<f32>(1.0));
++            lineColour = mix(lineColour, boxed, uiCore);
++        }
++        debugUi = vec3<f32>(ui, box_t, k);
 +    }
-+    return vec4<f32>(cel, 1.0);
++    var o: FsOut;
++    o.colour = vec4<f32>(cel, 1.0);
++    if ((u.flags & 16u) != 0u && (u.flags & 5u) == 5u) {
++        // Debug (AURORA_CEL_DEBUG_UI=1): red = taken as UI, green = see-through box, blue = no fade.
++        o.colour = vec4<f32>(debugUi.x, debugUi.y, debugUi.z, 1.0);
++    }
++    if ((u.flags & 64u) != 0u) {
++        // Debug (AURORA_CEL_DEBUG_UI=3): the deferred line amount (red) and the depth edge (green).
++        o.colour = vec4<f32>(lineAmount, line, 0.0, 1.0);
++        o.lines = vec4<f32>(0.0);
++    }
++    if ((u.flags & 32u) != 0u) {
++        // Debug (AURORA_CEL_DEBUG_UI=2): the scene snapshot (left half) and the shown picture (right).
++        if (fp.x < u.out_size.x * 0.5) {
++            o.colour = vec4<f32>(load_scene(scene_pos(fp)), 1.0);
++        } else {
++            o.colour = vec4<f32>(shown, 1.0);
++        }
++    }
++    o.lines = vec4<f32>(lineColour, lineAmount);
++    return o;
++}
++
++// The deferred lines on a picture of the same size (when the AI upscaler did not draw them).
++@fragment
++fn fs_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let c = load_final(pos.xy);
++    let l = load_scene(pos.xy);
++    let size = vec2<i32>(textureDimensions(scene_tex));
++    let a = textureLoad(scene_tex, clamp(vec2<i32>(floor(pos.xy)), vec2<i32>(0), size - vec2<i32>(1)), 0).a;
++    return vec4<f32>(mix(c, l, a), 1.0);
 +}
 +)";
 +
@@ -6639,6 +8049,13 @@ index 0000000..2f2fa7b
 +  wgpu::TextureFormat dummyColorFormat = wgpu::TextureFormat::Undefined;
 +  wgpu::TextureView dummyDepth;
 +  TextureWithSampler output;
++  // The outlines for the AI upscaler (rgb colour, a amount), at the picture's size.
++  post::Target lines;
++  wgpu::RenderPipeline resolvePipeline;
++  wgpu::TextureFormat resolveFormat = wgpu::TextureFormat::Undefined;
++  post::Target resolved;
++  DeferredLines deferred;
++  bool deferredFrame = false;  // this frame's lines are in the line picture
 +  bool loggedFirst = false;
 +};
 +State g_state;
@@ -6710,7 +8127,9 @@ index 0000000..2f2fa7b
 +      .bindGroupLayouts = &s.layout,
 +  };
 +  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDescriptor);
-+  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All}};
++  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All},
++                           wgpu::ColorTargetState{.format = wgpu::TextureFormat::RGBA8Unorm,
++                                                  .writeMask = wgpu::ColorWriteMask::All}};
 +  const wgpu::FragmentState fragment{
 +      .module = module,
 +      .entryPoint = "fs_main",
@@ -6758,6 +8177,8 @@ index 0000000..2f2fa7b
 +
 +TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
 +                         const gx::cel_scene::SceneFrame& scene) noexcept {
++  g_state.deferred.pending = false;
++  g_state.deferredFrame = false;
 +  const AuroraCelSettings current = settings();
 +  if (!current.enabled || !source.view || source.size.width == 0 || source.size.height == 0) {
 +    return source;
@@ -6782,10 +8203,22 @@ index 0000000..2f2fa7b
 +
 +  const bool hasScene = scene.valid && scene.color;
 +  const bool hasDepth = hasScene && scene.depth;
++  // DLSS / FSR / XeSS (the scene is jittered for them): the outlines are drawn on the upscaled
++  // picture. Not with DLSS Frame Generation (its picture without the UI is the upscaler's output).
++  const bool deferLines = hasScene && scene.jittered && post::settings().upscaler >= 2 && !ai_upscale::fg_active();
 +  uint32_t flags = 0;
 +  flags |= hasScene ? FlagScene : 0u;
 +  flags |= hasDepth ? FlagDepth : 0u;
 +  flags |= current.keepUi ? FlagKeepUi : 0u;
++  flags |= deferLines ? FlagDeferLines : 0u;
++  static const int debugUi = [] {
++    const char* v = std::getenv("AURORA_CEL_DEBUG_UI");
++    return v != nullptr ? std::atoi(v) : 0;
++  }();
++  flags |= debugUi == 1 ? 16u : 0u;
++  flags |= debugUi == 2 ? 32u : 0u;
++  flags |= debugUi == 3 ? 64u : 0u;
++  s.lines.ensure("Cel shading lines", source.size.width, source.size.height, wgpu::TextureFormat::RGBA8Unorm);
 +  const bool filterActive = scene.copyFilter[0] != 0 || scene.copyFilter[1] != 64 || scene.copyFilter[2] != 0;
 +  const Uniforms uniforms{
 +      .outSize = {static_cast<float>(source.size.width), static_cast<float>(source.size.height)},
@@ -6804,7 +8237,14 @@ index 0000000..2f2fa7b
 +      .pad = {0, 0, 0},
 +      .style = {current.hatching, current.paper, current.warmth, current.vignette},
 +      .style2 = {current.watercolour, current.lineDetail, current.textureDetail, current.animation},
-+      .style3 = {static_cast<float>(static_cast<double>(SDL_GetTicks() % 3600000u) / 1000.0), 0.f, 0.f, 0.f},
++      .style3 = {static_cast<float>(static_cast<double>(SDL_GetTicks() % 3600000u) / 1000.0),
++                 hasScene && scene.jittered && scene.rect.width > 0
++                     ? scene.jitter[0] * static_cast<float>(source.size.width) / static_cast<float>(scene.rect.width)
++                     : 0.f,
++                 hasScene && scene.jittered && scene.rect.height > 0
++                     ? scene.jitter[1] * static_cast<float>(source.size.height) / static_cast<float>(scene.rect.height)
++                     : 0.f,
++                 0.f},
 +      .fog = {hasScene ? scene.fog[0] : 0.f, scene.fog[1], scene.fog[2], scene.fog[3]},
 +  };
 +  g_queue.WriteBuffer(s.uniforms, 0, &uniforms, sizeof(uniforms));
@@ -6829,6 +8269,11 @@ index 0000000..2f2fa7b
 +          .loadOp = wgpu::LoadOp::Clear,
 +          .storeOp = wgpu::StoreOp::Store,
 +      },
++      wgpu::RenderPassColorAttachment{
++          .view = s.lines.view,
++          .loadOp = wgpu::LoadOp::Clear,
++          .storeOp = wgpu::StoreOp::Store,
++      },
 +  };
 +  const wgpu::RenderPassDescriptor descriptor{
 +      .label = "Cel shading pass",
@@ -6841,11 +8286,56 @@ index 0000000..2f2fa7b
 +  pass.Draw(3);
 +  pass.End();
 +
++  s.deferred = {};
++  s.deferredFrame = deferLines;
++  if (deferLines) {
++    s.deferred = DeferredLines{
++        .view = s.lines.view,
++        .width = source.size.width,
++        .height = source.size.height,
++        .jitter = {uniforms.style3[1], uniforms.style3[2]},
++        .pending = true,
++    };
++  }
++
 +  TextureWithSampler result = s.output;
 +  if (source.sampler) {
 +    result.sampler = source.sampler;  // same filtering as the picture it replaces
 +  }
 +  return result;
++}
++
++DeferredLines take_deferred_lines() noexcept {
++  DeferredLines d = g_state.deferred;
++  g_state.deferred.pending = false;
++  return d;
++}
++
++bool lines_pending() noexcept { return g_state.deferred.pending; }
++
++TextureWithSampler draw_lines(const wgpu::CommandEncoder& encoder, const TextureWithSampler& picture) noexcept {
++  auto& s = g_state;
++  const DeferredLines& d = s.deferred;
++  s.deferred.pending = false;
++  if (!s.deferredFrame || !picture.view || picture.size.width != d.width || picture.size.height != d.height) {
++    return picture;
++  }
++  if (!s.resolvePipeline || s.resolveFormat != picture.format) {
++    s.resolvePipeline = post::make_pipeline("Cel shading lines resolve", kShaderSource, s.layout, picture.format,
++                                            "fs_resolve");
++    s.resolveFormat = picture.format;
++  }
++  s.resolved.ensure("Cel shading with lines", picture.size.width, picture.size.height, picture.format);
++  post::draw_fullscreen(encoder, "Cel shading lines resolve", s.resolved.view, s.resolvePipeline,
++                        post::make_bind_group("Cel shading lines resolve", s.layout,
++                                              std::array{
++                                                  wgpu::BindGroupEntry{.binding = 0, .buffer = s.uniforms,
++                                                                       .size = sizeof(Uniforms)},
++                                                  wgpu::BindGroupEntry{.binding = 1, .textureView = picture.view},
++                                                  wgpu::BindGroupEntry{.binding = 2, .textureView = d.view},
++                                                  wgpu::BindGroupEntry{.binding = 3, .textureView = s.dummyDepth},
++                                              }));
++  return s.resolved.as_source(picture.sampler);
 +}
 +
 +void shutdown() noexcept { g_state = {}; }
@@ -6859,10 +8349,10 @@ index 0000000..2f2fa7b
 +}
 diff --git a/lib/webgpu/cel.hpp b/lib/webgpu/cel.hpp
 new file mode 100644
-index 0000000..3c83335
+index 0000000..871b55c
 --- /dev/null
 +++ b/lib/webgpu/cel.hpp
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,43 @@
 +#pragma once
 +
 +// LifeKing cel shading, a post-process on the game picture (any graphics API, SDR and HDR).
@@ -6886,18 +8376,36 @@ index 0000000..3c83335
 +TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
 +                         const gx::cel_scene::SceneFrame& scene) noexcept;
 +
++// With DLSS / FSR / XeSS the outlines are not in apply()'s picture: they go to a line picture at
++// the same size (rgb colour, a amount; the scene in it is moved by jitter, in its pixels), which the
++// AI upscaler draws on its result.
++struct DeferredLines {
++  wgpu::TextureView view;
++  uint32_t width = 0;
++  uint32_t height = 0;
++  float jitter[2] = {};
++  bool pending = false;
++};
++// The AI upscaler takes this frame's lines (pending false afterwards).
++DeferredLines take_deferred_lines() noexcept;
++bool lines_pending() noexcept;
++// This frame's lines drawn on a picture of apply()'s size (the upscaler did not take them, or a
++// screenshot at the render size). Clears pending.
++TextureWithSampler draw_lines(const wgpu::CommandEncoder& encoder, const TextureWithSampler& picture) noexcept;
++
 +void shutdown() noexcept;
 +
 +} // namespace aurora::webgpu::cel
 diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
-index 6f4caab..278aff0 100644
+index 6f4caab..16a26df 100644
 --- a/lib/webgpu/gpu.cpp
 +++ b/lib/webgpu/gpu.cpp
-@@ -25,6 +25,11 @@
+@@ -25,6 +25,12 @@
  #include "../internal.hpp"
  #include "../window.hpp"
  #include "gpu_prof.hpp"
 +#include "hdr.hpp"
++#include "ai_upscale.hpp"
 +#include "aa.hpp"
 +#include "shot.hpp"
 +#include "post.hpp"
@@ -6905,7 +8413,7 @@ index 6f4caab..278aff0 100644
  
  #ifdef WEBGPU_DAWN
  #include "../dawn/TracyPlatform.hpp"
-@@ -42,6 +47,13 @@ wgpu::Surface g_surface;
+@@ -42,6 +48,13 @@ wgpu::Surface g_surface;
  wgpu::BackendType g_backendType;
  GraphicsConfig g_graphicsConfig;
  TextureWithSampler g_frameBuffer;
@@ -6919,7 +8427,35 @@ index 6f4caab..278aff0 100644
  TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  TextureWithSampler g_normalBuffer;
-@@ -769,11 +781,17 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
+@@ -69,6 +82,7 @@ bool g_astcTexturesSupported = false;
+ bool g_textureComponentSwizzleSupported = false;
+ static std::atomic_bool g_initialized = false;
+ static std::atomic_bool g_vsyncEnabled = true;
++static std::atomic_bool g_vrrEnabled = false;
+ 
+ namespace {
+ 
+@@ -231,6 +245,7 @@ uint32_t viewport_extent(float value) noexcept {
+ } // namespace
+ 
+ bool vsync_enabled() noexcept { return g_vsyncEnabled.load(std::memory_order_acquire); }
++bool vrr_enabled() noexcept { return g_vrrEnabled.load(std::memory_order_acquire); }
+ 
+ wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilities) noexcept {
+   const auto supports = [&capabilities](const wgpu::PresentMode candidate) {
+@@ -241,6 +256,11 @@ wgpu::PresentMode select_present_mode(const wgpu::SurfaceCapabilities& capabilit
+     }
+     return false;
+   };
++  // LifeKing VRR: Immediate (DXGI: sync interval 0 + ALLOW_TEARING), which variable refresh needs in
++  // a window; the game's own frame limit keeps it below the screen's refresh.
++  if (vrr_enabled() && g_backendType != wgpu::BackendType::Metal && supports(wgpu::PresentMode::Immediate)) {
++    return wgpu::PresentMode::Immediate;
++  }
+   if (vsync_enabled()) {
+     return wgpu::PresentMode::Fifo;
+   }
+@@ -769,11 +789,17 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
  
  static uint32_t g_maxTextureDimension2D = 0;
  
@@ -6938,7 +8474,7 @@ index 6f4caab..278aff0 100644
    g_surface = {};
    return true;
  }
-@@ -809,6 +827,7 @@ static bool create_surface() {
+@@ -809,6 +835,7 @@ static bool create_surface() {
    }
    window::SurfaceLock surfaceLock;
    g_surface = create_window_surface(g_instance, window, "Surface");
@@ -6946,7 +8482,7 @@ index 6f4caab..278aff0 100644
    if (!g_surface) {
      Log.error("Failed to create surface");
      return false;
-@@ -985,6 +1004,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -985,6 +1012,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryIOSurface);
        requiredFeatures.push_back(wgpu::FeatureName::SharedFenceMTLSharedEvent);
      }
@@ -6960,7 +8496,7 @@ index 6f4caab..278aff0 100644
  
      g_hasCoreFeatures = false;
      g_bcTexturesSupported = false;
-@@ -1155,6 +1181,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1155,6 +1189,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
@@ -6972,15 +8508,16 @@ index 6f4caab..278aff0 100644
    gpu_prof::shutdown();
    g_CopyBindGroupLayout = {};
    g_CopyPipeline = {};
-@@ -1180,6 +1211,7 @@ void shutdown() {
+@@ -1180,6 +1219,8 @@ void shutdown() {
  
  void release_surface() noexcept {
    gfx::gpu_synchronize();
 +  hdr::release();
++  ai_upscale::fg_release();
    bool released = false;
    {
      window::SurfaceLock surfaceLock;
-@@ -1215,13 +1247,36 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1215,13 +1256,64 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
      Log.info("Using present mode {}", magic_enum::enum_name(presentMode));
      g_graphicsConfig.surfaceConfiguration.presentMode = presentMode;
    }
@@ -6988,8 +8525,33 @@ index 6f4caab..278aff0 100644
 -  surfaceConfiguration.device = g_device;
 -  {
 +  // LifeKing HDR output: Dawn's surface stays unconfigured while the HDR swapchain has the window.
++  // LifeKing DLSS Frame Generation (ai_upscale.cpp): the same, with its own swapchain (SDR, or the
++  // HDR10 pass when HDR is wanted; HDR then has no swapchain of its own).
 +  bool hdrOutput = hdr::wanted();
-+  if (hdrOutput) {
++  bool fgOutput = ai_upscale::fg_wanted();
++  if (fgOutput) {
++    // Unconfigure is not enough here: Dawn keeps its DXGI swapchain for the next configure, and the
++    // window takes no second one (E_ACCESSDENIED). A new surface object, never configured, has none.
++    if (g_surfaceConfigured && !create_surface()) {
++      return;
++    }
++    // The HDR swapchain (D3D11) must not keep the window: HDR is redone through the FG target.
++    hdr::release();
++    if (!ai_upscale::fg_configure(nativeWidth, nativeHeight, hdrOutput)) {
++      ai_upscale::fg_release();
++      fgOutput = false;
++    } else if (hdrOutput && !hdr::configure_external(nativeWidth, nativeHeight)) {
++      hdr::release();
++      hdrOutput = false;
++      if (!ai_upscale::fg_configure(nativeWidth, nativeHeight, false)) {
++        ai_upscale::fg_release();
++        fgOutput = false;
++      }
++    }
++  } else {
++    ai_upscale::fg_release();
++  }
++  if (hdrOutput && !fgOutput) {
 +    bool unconfigured = false;
 +    {
 +      window::SurfaceLock surfaceLock;
@@ -7007,7 +8569,10 @@ index 6f4caab..278aff0 100644
 +      hdrOutput = false;
 +    }
 +  }
-+  if (!hdrOutput) {
++  if (!hdrOutput && fgOutput) {
++    hdr::release();
++  }
++  if (!hdrOutput && !fgOutput) {
 +    hdr::release();
 +    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
 +    surfaceConfiguration.device = g_device;
@@ -7020,14 +8585,28 @@ index 6f4caab..278aff0 100644
    g_frameBufferResolved = create_render_texture(width, height, false);
    g_depthBuffer = create_depth_texture(width, height);
    if (g_graphicsConfig.normalBuffer) {
-@@ -1236,6 +1291,7 @@ bool refresh_surface(bool recreate) {
+@@ -1236,6 +1328,8 @@ bool refresh_surface(bool recreate) {
      return false;
    }
    if (!window::is_presentable()) {
 +    hdr::release();
++    ai_upscale::fg_release();
      bool released = false;
      {
        window::SurfaceLock surfaceLock;
+@@ -1276,3 +1370,12 @@ void aurora_enable_vsync(const bool enabled) {
+   aurora::webgpu::g_vsyncEnabled.store(enabled, std::memory_order_release);
+   aurora::window::push_custom_event(aurora::window::CustomEvent::RefreshSurface);
+ }
++
++void aurora_enable_vrr(const bool enabled) {
++  if (aurora::webgpu::g_vrrEnabled.exchange(enabled, std::memory_order_acq_rel) != enabled &&
++      aurora::window::get_sdl_window() != nullptr) {
++    aurora::window::push_custom_event(aurora::window::CustomEvent::RefreshSurface);
++  }
++}
++
++bool aurora_vrr_enabled() { return aurora::webgpu::vrr_enabled(); }
 diff --git a/lib/webgpu/gpu.hpp b/lib/webgpu/gpu.hpp
 index f3992d2..9683c55 100644
 --- a/lib/webgpu/gpu.hpp
@@ -7048,10 +8627,10 @@ index f3992d2..9683c55 100644
  extern TextureWithSampler g_normalBuffer;
 diff --git a/lib/webgpu/hdr.cpp b/lib/webgpu/hdr.cpp
 new file mode 100644
-index 0000000..d11e2ec
+index 0000000..85470ff
 --- /dev/null
 +++ b/lib/webgpu/hdr.cpp
-@@ -0,0 +1,1081 @@
+@@ -0,0 +1,1155 @@
 +#include "hdr.hpp"
 +
 +#include "gpu.hpp"
@@ -7297,6 +8876,9 @@ index 0000000..d11e2ec
 +  uint32_t width = 0;
 +  uint32_t height = 0;
 +  AuroraHdrFormat format = AURORA_HDR_FORMAT_HDR10;
++  // DLSS Frame Generation presents (ai_upscale.cpp): no D3D11 swapchain, the HDR10 pass writes
++  // into the target encode() is given.
++  bool external = false;
 +
 +  wgpu::SharedTextureMemory memory;
 +  wgpu::Texture hdrTexture;
@@ -7445,6 +9027,7 @@ index 0000000..d11e2ec
 +  s.factory.Reset();
 +  s.hwnd = nullptr;
 +  s.width = s.height = 0;
++  s.external = false;
 +}
 +
 +bool create_device() noexcept {
@@ -7564,6 +9147,8 @@ index 0000000..d11e2ec
 +  s.pipelineFormat = format;
 +}
 +
++bool create_sdr_source(uint32_t width, uint32_t height) noexcept;
++
 +bool create_textures(uint32_t width, uint32_t height) noexcept {
 +  auto& s = g_state;
 +  HRESULT hr = s.swapchain->GetBuffer(0, IID_PPV_ARGS(&s.backbuffer));
@@ -7616,6 +9201,11 @@ index 0000000..d11e2ec
 +    return false;
 +  }
 +  s.hdrView = s.hdrTexture.CreateView();
++  return create_sdr_source(width, height);
++}
++
++bool create_sdr_source(uint32_t width, uint32_t height) noexcept {
++  auto& s = g_state;
 +  const wgpu::TextureDescriptor sdrDescriptor{
 +      .label = "HDR source (SDR)",
 +      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
@@ -7722,6 +9312,9 @@ index 0000000..d11e2ec
 +  if (hwnd == nullptr || width == 0 || height == 0) {
 +    return false;
 +  }
++  if (s.external) {
++    release_all();
++  }
 +  if (s.swapchain && (s.hwnd != hwnd || s.format != current.format)) {
 +    release_all();
 +  }
@@ -7809,6 +9402,55 @@ index 0000000..d11e2ec
 +#endif
 +}
 +
++bool configure_external(uint32_t width, uint32_t height) noexcept {
++#if defined(_WIN32)
++  auto& s = g_state;
++  if (width == 0 || height == 0) {
++    return false;
++  }
++  if (s.external && s.width == width && s.height == height && s.sdrTexture) {
++    return true;
++  }
++  // The D3D11 swapchain must not keep the window.
++  release_all();
++  s.format = AURORA_HDR_FORMAT_HDR10;
++  if (!create_sdr_source(width, height) || !s.bindGroup) {
++    release_all();
++    g_active.store(false);
++    g_status.store(AURORA_HDR_STATUS_ERROR);
++    return false;
++  }
++  s.external = true;
++  s.width = width;
++  s.height = height;
++  if (!g_active.load()) {
++    Log.info("HDR output on: {}x{} HDR10 (through DLSS Frame Generation)", width, height);
++  }
++  g_active.store(true, std::memory_order_release);
++  g_status.store(AURORA_HDR_STATUS_ACTIVE);
++  return true;
++#else
++  (void)width;
++  (void)height;
++  return false;
++#endif
++}
++
++void after_external_present() noexcept {
++#if defined(_WIN32)
++  refresh_display(false);
++  const AuroraHdrSettings current = settings();
++  bool displayHdr = true;
++  {
++    std::lock_guard lock(g_displayMutex);
++    displayHdr = g_display.hdrEnabled;
++  }
++  if (current.mode == AURORA_HDR_MODE_OFF || (current.mode == AURORA_HDR_MODE_AUTO && !displayHdr)) {
++    window::push_custom_event(window::CustomEvent::RefreshSurface);
++  }
++#endif
++}
++
 +void release() noexcept {
 +#if defined(_WIN32)
 +  if (g_active.load()) {
@@ -7834,7 +9476,17 @@ index 0000000..d11e2ec
 +bool acquire(wgpu::TextureView& sdrView) noexcept {
 +#if defined(_WIN32)
 +  auto& s = g_state;
-+  if (!g_active.load(std::memory_order_acquire) || !s.hdrTexture) {
++  if (!g_active.load(std::memory_order_acquire)) {
++    return false;
++  }
++  if (s.external) {
++    if (!s.sdrView) {
++      return false;
++    }
++    sdrView = s.sdrView;
++    return true;
++  }
++  if (!s.hdrTexture) {
 +    return false;
 +  }
 +  if (!s.accessOpen) {
@@ -7861,10 +9513,10 @@ index 0000000..d11e2ec
 +#endif
 +}
 +
-+void encode(const wgpu::CommandEncoder& encoder) noexcept {
++void encode(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& externalTarget) noexcept {
 +#if defined(_WIN32)
 +  auto& s = g_state;
-+  if (!s.accessOpen || !s.pipeline || !s.bindGroup) {
++  if (!s.pipeline || !s.bindGroup || (s.external ? !externalTarget : !s.accessOpen)) {
 +    return;
 +  }
 +  const AuroraHdrSettings current = settings();
@@ -7881,7 +9533,7 @@ index 0000000..d11e2ec
 +  g_queue.WriteBuffer(s.uniforms, 0, &uniforms, sizeof(uniforms));
 +  const std::array attachments{
 +      wgpu::RenderPassColorAttachment{
-+          .view = s.hdrView,
++          .view = s.external ? externalTarget : s.hdrView,
 +          .loadOp = wgpu::LoadOp::Clear,
 +          .storeOp = wgpu::StoreOp::Store,
 +      },
@@ -7898,6 +9550,7 @@ index 0000000..d11e2ec
 +  pass.End();
 +#else
 +  (void)encoder;
++  (void)externalTarget;
 +#endif
 +}
 +
@@ -8135,10 +9788,10 @@ index 0000000..d11e2ec
 +AuroraHdrDisplayInfo aurora_get_hdr_display_info() { return aurora::webgpu::hdr::display_info(); }
 diff --git a/lib/webgpu/hdr.hpp b/lib/webgpu/hdr.hpp
 new file mode 100644
-index 0000000..d9a16d5
+index 0000000..837e399
 --- /dev/null
 +++ b/lib/webgpu/hdr.hpp
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,56 @@
 +#pragma once
 +
 +// HDR output (LifeKing). Dawn's surfaces present SDR only (Dawn has no HDR colour space on D3D12 or
@@ -8169,13 +9822,18 @@ index 0000000..d9a16d5
 +void set_device_features(bool enabled) noexcept;
 +// Creates or resizes the HDR swapchain. False (and HDR stays off) when it cannot.
 +bool configure(uint32_t width, uint32_t height) noexcept;
++// DLSS Frame Generation presents: only the SDR source and the HDR10 pass (no D3D11 swapchain).
++bool configure_external(uint32_t width, uint32_t height) noexcept;
++// After a frame generation present with HDR: asks for a reconfigure when HDR should stop.
++void after_external_present() noexcept;
 +// Frees the HDR swapchain and its textures. Call with the GPU idle.
 +void release() noexcept;
 +void shutdown() noexcept;
 +
 +// Per present, on the render thread: the SDR target to render into, then the HDR pass, then the present.
 +bool acquire(wgpu::TextureView& sdrView) noexcept;
-+void encode(const wgpu::CommandEncoder& encoder) noexcept;
++// externalTarget: the frame generation target (configure_external), else unused.
++void encode(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& externalTarget = {}) noexcept;
 +bool present(bool vsync) noexcept;
 +// SDR picture settings (gamma, contrast, saturation; any graphics API, HDR off): when they are not
 +// neutral, the frame renders into sourceView and sdr_grade_encode writes it to the swapchain view.
@@ -8192,10 +9850,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..a06918f
+index 0000000..f6adb8d
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1890 @@
+@@ -0,0 +1,1983 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -8211,6 +9869,8 @@ index 0000000..a06918f
 +// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
 +
 +#include "post.hpp"
++#include "ai_upscale.hpp"
++#include "cel.hpp"
 +#include "post_common.hpp"
 +
 +#include "../gfx/png_io.hpp"
@@ -9173,7 +10833,11 @@ index 0000000..a06918f
 +  wgpu::TextureFormat sharpenFormat = wgpu::TextureFormat::Undefined;
 +  wgpu::Buffer sharpenUniforms;
 +  Target sharpenOutput;
++  wgpu::BindGroupLayout linesLightLayout;
++  wgpu::RenderPipeline linesLightPipeline;
++  Target linesLight;
 +  bool loggedSharpen = false;
++  bool loggedLinesLight = false;
 +  // Colour grading
 +  wgpu::BindGroupLayout gradeLayout;
 +  wgpu::RenderPipeline gradePipeline;
@@ -9415,6 +11079,11 @@ index 0000000..a06918f
 +  return std::isfinite(pr[4]) && std::isfinite(pr[5]) && std::fabs(pr[5]) > 1e-9f;
 +}
 +
++// This frame's DOF blur radius (r, picture pixels), for the Storybook outlines drawn after the AI
++// upscaler (they must fade where the picture is blurred). Null when DOF did not run.
++wgpu::TextureView g_dofCocThisFrame;
++wgpu::TextureView g_linesLightThisFrame;
++
 +TextureWithSampler apply_dof(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                             const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                             const AuroraPostSettings& current) {
@@ -9504,6 +11173,7 @@ index 0000000..a06918f
 +                                      wgpu::BindGroupEntry{.binding = 0, .textureView = shown.view},
 +                                      wgpu::BindGroupEntry{.binding = 1, .textureView = s.coc.view},
 +                                  }));
++  g_dofCocThisFrame = s.coc.view;
 +  return s.dofOutput.as_source(shown.sampler);
 +}
 +
@@ -9856,6 +11526,74 @@ index 0000000..a06918f
 +  return s.raysOutput.as_source(shown.sampler);
 +}
 +
++// The light sun rays and bloom added (screen blend amount, linear), for the deferred cel lines.
++constexpr std::string_view kLinesLightShader = R"(
++@group(0) @binding(0) var before_tex: texture_2d<f32>;
++@group(0) @binding(1) var after_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn light_at(p: vec2<i32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(before_tex));
++    let q = clamp(p, vec2<i32>(0), size - vec2<i32>(1));
++    // Sun rays and bloom are a screen blend in linear light: after = before + L * (1 - before). The
++    // lines take L the same way (a dark line takes more of it than the bright picture around it).
++    let b = pow(clamp(textureLoad(before_tex, q, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
++    let a = pow(clamp(textureLoad(after_tex, q, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
++    // A channel near white (the sky's blue) cannot show how much light it got: 1 - b is too small and
++    // the division blew up (pink and purple lines). There the light of all channels together is used.
++    let room = vec3<f32>(1.0) - b;
++    let d = max(a - b, vec3<f32>(0.0));
++    let ls = (d.r + d.g + d.b) / max(room.r + room.g + room.b, 0.05);
++    let lc = d / max(room, vec3<f32>(0.02));
++    let w = smoothstep(vec3<f32>(0.05), vec3<f32>(0.3), room);
++    return clamp(mix(vec3<f32>(ls), lc, w), vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let p = vec2<i32>(floor(pos.xy));
++    // The light itself is smooth; the estimate is not at sharp edges (sky next to a roof), and the
++    // jitter moves those edges each frame (shimmer on the lines). Average 5x5 points, 2 pixels apart.
++    var sum = vec3<f32>(0.0);
++    for (var j = -2; j <= 2; j = j + 1) {
++        for (var i = -2; i <= 2; i = i + 1) {
++            sum = sum + light_at(p + vec2<i32>(i, j) * 2);
++        }
++    }
++    return vec4<f32>(sum / 25.0, 1.0);
++}
++)";
++
++void apply_lines_light(const wgpu::CommandEncoder& encoder, const TextureWithSampler& before,
++                       const TextureWithSampler& after) {
++  auto& s = g_state;
++  if (before.size.width != after.size.width || before.size.height != after.size.height) {
++    return;
++  }
++  if (!s.linesLightLayout) {
++    s.linesLightLayout = make_layout("Lines light layout", std::array{texture_entry(0), texture_entry(1)});
++    s.linesLightPipeline = make_pipeline("Lines light pipeline", kLinesLightShader, s.linesLightLayout,
++                                         wgpu::TextureFormat::RGBA16Float);
++  }
++  s.linesLight.ensure("Lines light", after.size.width, after.size.height, wgpu::TextureFormat::RGBA16Float);
++  draw_fullscreen(encoder, "Lines light pass", s.linesLight.view, s.linesLightPipeline,
++                  make_bind_group("Lines light bind group", s.linesLightLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .textureView = before.view},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = after.view},
++                                  }));
++  g_linesLightThisFrame = s.linesLight.view;
++  if (!s.loggedLinesLight) {
++    s.loggedLinesLight = true;
++    Log.info("Lines light on: picture {}x{}", after.size.width, after.size.height);
++  }
++}
++
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                                 const AuroraPostSettings& current) {
@@ -9929,6 +11667,7 @@ index 0000000..a06918f
 +  clean.sunRaysLength = clampf(clean.sunRaysLength, 0.f, 1.f, 0.5f);
 +  clean.upscaler = clean.upscaler >= 0 && clean.upscaler <= 5 ? clean.upscaler : 0;
 +  clean.dlssPreset = clean.dlssPreset >= 0 && clean.dlssPreset <= 15 ? clean.dlssPreset : 0;
++  clean.frameGeneration = clean.frameGeneration >= 0 && clean.frameGeneration <= 7 ? clean.frameGeneration : 0;
 +  clean.fsrSharpness = clampf(clean.fsrSharpness, 0.f, 1.f, 0.5f);
 +  clean.bloomStrength = clampf(clean.bloomStrength, 0.f, 1.f, 0.4f);
 +  clean.bloomThreshold = clampf(clean.bloomThreshold, 0.f, 1.f, 0.6f);
@@ -9959,6 +11698,8 @@ index 0000000..a06918f
 +TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept {
 +  const AuroraPostSettings current = settings();
++  g_dofCocThisFrame = {};
++  g_linesLightThisFrame = {};
 +  if (!shown.view || shown.size.width < 4 || shown.size.height < 4 || !original.view) {
 +    return shown;
 +  }
@@ -9970,16 +11711,22 @@ index 0000000..a06918f
 +  if (current.dof && current.dofStrength > 0.f) {
 +    result = apply_dof(encoder, result, original, scene, current);
 +  }
++  const TextureWithSampler beforeLight = result;
 +  if (current.sunRays && current.sunRaysStrength > 0.f) {
 +    result = apply_rays(encoder, result, original, scene, current);
 +  }
 +  if (current.bloom && current.bloomStrength > 0.f) {
 +    result = apply_bloom(encoder, result, original, scene, current);
 +  }
++  if (result.view.Get() != beforeLight.view.Get() && cel::lines_pending()) {
++    apply_lines_light(encoder, beforeLight, result);
++  }
 +  if (current.grade) {
 +    result = apply_grade(encoder, result, original, scene, current);
 +  }
-+  if (current.sharpen > 0.f) {
++  // With an AI upscaler, the sharpening is done on its output (ai_upscale compose pass): before it,
++  // its temporal blend averaged most of it away.
++  if (current.sharpen > 0.f && !(current.upscaler >= 2 && ai_upscale::sharpens_after())) {
 +    result = apply_sharpen(encoder, result, original, scene, current);
 +  }
 +  return result;
@@ -10079,6 +11826,10 @@ index 0000000..a06918f
 +
 +void shutdown() noexcept { g_state = {}; }
 +
++wgpu::TextureView dof_coc() noexcept { return g_dofCocThisFrame; }
++
++wgpu::TextureView lines_light() noexcept { return g_linesLightThisFrame; }
++
 +} // namespace aurora::webgpu::post
 +
 +void aurora_set_post_settings(const AuroraPostSettings* settings) {
@@ -10088,10 +11839,10 @@ index 0000000..a06918f
 +}
 diff --git a/lib/webgpu/post.hpp b/lib/webgpu/post.hpp
 new file mode 100644
-index 0000000..e716499
+index 0000000..572082d
 --- /dev/null
 +++ b/lib/webgpu/post.hpp
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,42 @@
 +#pragma once
 +
 +// LifeKing post effects (lib/webgpu/post.cpp): sharpening and the other picture effects, after
@@ -10111,6 +11862,13 @@ index 0000000..e716499
 +
 +// Render worker, per present. shown: the picture so far; original: the display copy before any
 +// post-process (to find the UI). Returns shown itself when every effect is off.
++// This frame's depth of field / tilt-shift blur radius (RG16F, r = radius in picture pixels), or
++// null when it did not run.
++wgpu::TextureView dof_coc() noexcept;
++// This frame's light added by sun rays and bloom (screen blend amount, linear) after the depth of
++// field (RGBA16F, at the render size), only while the cel lines are deferred; null when none.
++wgpu::TextureView lines_light() noexcept;
++
 +TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept;
 +
@@ -10481,10 +12239,10 @@ index 0000000..9d355f3
 +} // namespace aurora::webgpu::post
 diff --git a/lib/webgpu/shot.cpp b/lib/webgpu/shot.cpp
 new file mode 100644
-index 0000000..5ac8eda
+index 0000000..ba4cff5
 --- /dev/null
 +++ b/lib/webgpu/shot.cpp
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,241 @@
 +// LifeKing screenshots (photo mode): the game picture after every post-process, at the game's
 +// render size, without the F10 overlay, saved as a PNG on a background thread.
 +//
@@ -10593,6 +12351,18 @@ index 0000000..5ac8eda
 +  path = std::move(g_results.front());
 +  g_results.erase(g_results.begin());
 +  return true;
++}
++
++bool due() noexcept {
++  auto& s = g_state;
++  if (!s.autoshotParsed) {
++    parse_autoshot();
++  }
++  if (!s.autoshotFrames.empty() && s.autoshotFrames.contains(s.frame + 1)) {
++    return true;
++  }
++  std::lock_guard lock(g_mutex);
++  return !g_requested.empty();
 +}
 +
 +void encode(const wgpu::CommandEncoder& encoder, const TextureWithSampler& picture) noexcept {
@@ -10716,10 +12486,10 @@ index 0000000..5ac8eda
 +}
 diff --git a/lib/webgpu/shot.hpp b/lib/webgpu/shot.hpp
 new file mode 100644
-index 0000000..bfcfd8a
+index 0000000..a1c04b0
 --- /dev/null
 +++ b/lib/webgpu/shot.hpp
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,25 @@
 +#pragma once
 +
 +// LifeKing screenshots (lib/webgpu/shot.cpp): the game picture after the post-processes, as a PNG.
@@ -10738,6 +12508,8 @@ index 0000000..bfcfd8a
 +bool take_result(std::string& path) noexcept;
 +// Render worker, once per presented frame, with the final game picture (before the F10 overlay).
 +void encode(const wgpu::CommandEncoder& encoder, const TextureWithSampler& picture) noexcept;
++// True when the next encode() takes a screenshot (a request, or an autoshot frame).
++bool due() noexcept;
 +// Render worker, after the command buffer of that frame was submitted.
 +void after_submit() noexcept;
 +void shutdown() noexcept;
@@ -29196,6 +30968,642 @@ index 0000000..3aac47b
 +    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureDLSS, slDLSSSetOptions);
 +    return s_slDLSSSetOptions(viewport, options);
 +}
+diff --git a/lib/webgpu/upscalers/streamline/sl_dlss_g.h b/lib/webgpu/upscalers/streamline/sl_dlss_g.h
+new file mode 100644
+index 0000000..34e54ce
+--- /dev/null
++++ b/lib/webgpu/upscalers/streamline/sl_dlss_g.h
+@@ -0,0 +1,222 @@
++/*
++* Copyright (c) 2022-2023 NVIDIA CORPORATION. All rights reserved
++*
++* Permission is hereby granted, free of charge, to any person obtaining a copy
++* of this software and associated documentation files (the "Software"), to deal
++* in the Software without restriction, including without limitation the rights
++* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++* copies of the Software, and to permit persons to whom the Software is
++* furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in all
++* copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++* SOFTWARE.
++*/ 
++
++#pragma once
++
++#include "sl.h"
++#include "sl_consts.h"
++#include "sl_core_types.h"
++#include <vector>
++
++
++namespace sl
++{
++
++enum class DLSSGMode : uint32_t
++{
++    eOff,
++    eOn,
++    eAuto,
++    eDynamic,
++    eCount
++};
++
++enum class DLSSGFlags : uint32_t
++{
++    eShowOnlyInterpolatedFrame = 1 << 0,
++    eDynamicResolutionEnabled = 1 << 1,
++    eRequestVRAMEstimate = 1 << 2,
++    eRetainResourcesWhenOff = 1 << 3,
++    eEnableFullscreenMenuDetection = 1 << 4,
++
++    //! All DLSS-FG flags.  This isn't expected to be used directly by integrations, but may be useful for e.g. writing helpers.
++    eAll = eShowOnlyInterpolatedFrame | eDynamicResolutionEnabled | eRequestVRAMEstimate | eRetainResourcesWhenOff | eEnableFullscreenMenuDetection
++};
++
++enum class DLSSGQueueParallelismMode : uint32_t
++{
++    //! Default mode in which client's presenting queue is blocked until DLSSG workload execution completes.
++    eBlockPresentingClientQueue,
++    //! This mode is only supported on Vulkan presently. Even if set by any D3D client, it would default to
++    //! eBlockPresentingClientQueue as before. eBlockNoClientQueues mode helps achieve maximum performance benefit
++    //! from queue-level paralleism in Vulkan during DLSS-G processing. In this mode, client must must wait on
++    //! DLSSGState::inputsProcessingCompletionFence and associated value, before it can modify or destroy the tagged
++    //! resources input to DLSS-G enabled for the corresponding previously presented frame on any client queue.
++    eBlockNoClientQueues,
++    eCount
++};
++
++// Adds various useful operators for our enum
++SL_ENUM_OPERATORS_32(DLSSGFlags)
++
++// {FAC5F1CB-2DFD-4F36-A1E6-3A9E865256C5}
++SL_STRUCT_BEGIN(DLSSGOptions, StructType({ 0xfac5f1cb, 0x2dfd, 0x4f36, { 0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5 } }), kStructVersion5)
++    //! Specifies which mode should be used.
++    DLSSGMode mode = DLSSGMode::eOff;
++    //! Number of frames to generate inbetween fully rendered frames. Cannot exceed DLSSGState::numFramesToGenerateMax.
++    //!     For 2x frame multiplier, numFramesToGenerate is 1.
++    //!     For 3x frame multiplier, numFramesToGenerate is 2.
++    //!     For 4x frame multiplier, numFramesToGenerate is 3.
++    uint32_t numFramesToGenerate = 1;
++    //! Optional - Flags used to enable or disable certain functionality
++    DLSSGFlags flags{};
++    //! Optional - Dynamic resolution optimal width (used only if eDynamicResolutionEnabled is set)
++    uint32_t dynamicResWidth{};
++    //! Optional - Dynamic resolution optimal height (used only if eDynamicResolutionEnabled is set)
++    uint32_t dynamicResHeight{};
++    //! Optional - Expected number of buffers in the swap-chain
++    uint32_t numBackBuffers{};
++    //! Optional - Expected width of the input render targets (depth, motion-vector buffers etc)
++    uint32_t mvecDepthWidth{};
++    //! Optional - Expected height of the input render targets (depth, motion-vector buffers etc)
++    uint32_t mvecDepthHeight{};
++    //! Optional - Expected width of the back buffers in the swap-chain
++    uint32_t colorWidth{};
++    //! Optional - Expected height of the back buffers in the swap-chain
++    uint32_t colorHeight{};
++    //! Optional - Indicates native format used for the swap-chain back buffers
++    uint32_t colorBufferFormat{};
++    //! Optional - Indicates native format used for eMotionVectors
++    uint32_t mvecBufferFormat{};
++    //! Optional - Indicates native format used for eDepth
++    uint32_t depthBufferFormat{};
++    //! Optional - Indicates native format used for eHUDLessColor
++    uint32_t hudLessBufferFormat{};
++    //! Optional - Indicates native format used for eUIColorAndAlpha
++    uint32_t uiBufferFormat{};
++    //! Optional - if specified DLSSG will return any errors which occur when calling underlying API (DXGI or Vulkan)
++    PFunOnAPIErrorCallback* onErrorCallback{};
++    // kStructVersion2
++    Boolean bReserved15 = eInvalid;
++    // kStructVersion3
++    //! Optional - determines the level of client and DLSSG queue parallelism to use for performance gain - must be same for all viewports.
++    DLSSGQueueParallelismMode queueParallelismMode{};
++    // kStructVersion4
++    //! Optional - if true, DLSSG will allocate a codepath that supports interpolating 'HUDless' and 'UI Color & Alpha' separately than the Color Backbuffer.
++    //!            this property can be overridden by Nvidia App. See the programming guide for more details.
++    Boolean enableUserInterfaceRecomposition = Boolean::eFalse;
++    // kStructVersion5
++    //! Optional - Target frame rate for dynamic frame generation when enabled.
++    //!            If set to 0.0f (default), auto-detects the display refresh rate.
++    float dynamicTargetFrameRate{};
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++
++enum class DLSSGStatus : uint32_t
++{
++    //! Everything is working as expected
++    eOk = 0,
++    //! Output resolution (size of the back buffers in the swap-chain) is too low
++    eFailResolutionTooLow = 1 << 0,
++    //! Reflex is not active while DLSS-G is running, Reflex must be turned on when DLSS-G is on
++    eFailReflexNotDetectedAtRuntime = 1 << 1,
++    //! HDR format not supported, see DLSS-G programming guide for more details
++    eFailHDRFormatNotSupported = 1 << 2,
++    //! Some constants are invalid, see programming guide for more details
++    eFailCommonConstantsInvalid = 1 << 3,
++    //! D3D integrations must use SwapChain::GetCurrentBackBufferIndex API
++    eFailGetCurrentBackBufferIndexNotCalled = 1 << 4,
++    //! Reserved for future use, do not use
++    eReserved5 = 1 << 5,
++
++    eAll = eFailResolutionTooLow | eFailReflexNotDetectedAtRuntime | eFailHDRFormatNotSupported | eFailCommonConstantsInvalid | eFailGetCurrentBackBufferIndexNotCalled | eReserved5
++};
++
++// Adds various useful operators for our enum
++SL_ENUM_OPERATORS_32(DLSSGStatus)
++
++// {CC8AC8E1-A179-44F5-97FA-E74112F9BC61}
++SL_STRUCT_BEGIN(DLSSGState, StructType({ 0xcc8ac8e1, 0xa179, 0x44f5, { 0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61 } }), kStructVersion4)
++    //! Specifies the amount of memory expected to be used
++    uint64_t estimatedVRAMUsageInBytes{};
++    //! Specifies current status of DLSS-G
++    DLSSGStatus status{};
++    //! Specifies minimum supported dimension
++    uint32_t minWidthOrHeight{};
++    //! Number of frames presented since the last 'slDLSSGGetState' call
++    uint32_t numFramesActuallyPresented{};
++    // kStructVersion2
++    //! The maximum number of interpolated frames the current system can generate per real frame.
++    //! This value represents the upper bound for 'numFramesToGenerate'.
++    //! Examples:
++    //!     - On devices supporting up to a 2x multiplier: numFramesToGenerateMax is 1.
++    //!     - On devices supporting up to a 6x multiplier: numFramesToGenerateMax is 5.
++    uint32_t numFramesToGenerateMax{};
++    //! Reserved for future use, do not use
++    sl::Boolean bReserved4{};
++    //! Hint to the application to display VSync support in the user interface
++    sl::Boolean bIsVsyncSupportAvailable{};
++
++    //! SL client must wait on SL DLSS-G plugin-internal fence and associated value, before it can modify or destroy the tagged resources input
++    //! to DLSS-G enabled for the corresponding previously presented frame on a non-presenting queue.
++    //! If modified on client's presenting queue, then it's recommended but not required.
++    //! However, if DLSSGQueueParallelismMode::eBlockNoClientQueues is set, then it's always required.
++    //! It must call slDLSSGGetState on the present thread to retrieve the fence value for the inputs consumed by FG, on which client would
++    //! wait in the frame it would modify those inputs.
++    void* inputsProcessingCompletionFence{};
++    uint64_t lastPresentInputsProcessingCompletionFenceValue{};
++    // kStructVersion4
++    //! Whether or not Dynamic Multi Frame Generation (DLSSGMode::eDynamic) is
++    //! supported
++    sl::Boolean bIsDynamicMFGSupported{};
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++}
++
++//! Provides DLSS-G state
++//!
++//! Call this method to obtain current state of DLSS-G
++//!
++//! @param viewport Specified viewport we are working with
++//! @param state Reference to a structure where state is returned
++//! @param options Specifies DLSS-G options to use (can be null if not needed)
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slDLSSGGetState = sl::Result(const sl::ViewportHandle& viewport, sl::DLSSGState& state, const sl::DLSSGOptions* options);
++
++//! Sets DLSS-G options
++//!
++//! Call this method to turn DLSS-G on/off, change modes etc.
++//!
++//! @param viewport Specified viewport we are working with
++//! @param options Specifies DLSS-G options to use
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slDLSSGSetOptions = sl::Result(const sl::ViewportHandle& viewport, const sl::DLSSGOptions& options);
++
++//! HELPERS
++//! 
++inline sl::Result slDLSSGGetState(const sl::ViewportHandle& viewport, sl::DLSSGState& state, const sl::DLSSGOptions* options)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureDLSS_G, slDLSSGGetState);
++    return s_slDLSSGGetState(viewport, state, options);
++}
++
++inline sl::Result slDLSSGSetOptions(const sl::ViewportHandle& viewport, const sl::DLSSGOptions& options)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureDLSS_G, slDLSSGSetOptions);
++    return s_slDLSSGSetOptions(viewport, options);
++}
+diff --git a/lib/webgpu/upscalers/streamline/sl_pcl.h b/lib/webgpu/upscalers/streamline/sl_pcl.h
+new file mode 100644
+index 0000000..dec5855
+--- /dev/null
++++ b/lib/webgpu/upscalers/streamline/sl_pcl.h
+@@ -0,0 +1,163 @@
++/*
++* Copyright (c) 2023 NVIDIA CORPORATION. All rights reserved
++*
++* Permission is hereby granted, free of charge, to any person obtaining a copy
++* of this software and associated documentation files (the "Software"), to deal
++* in the Software without restriction, including without limitation the rights
++* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++* copies of the Software, and to permit persons to whom the Software is
++* furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in all
++* copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++* SOFTWARE.
++*/ 
++
++#pragma once
++
++#include <cassert>
++
++#include "sl.h"
++
++namespace sl
++{
++
++//! Hot-key which should be used instead of custom message for PC latency marker
++enum class PCLHotKey: int16_t
++{
++    eUsePingMessage = 0,
++    eVK_F13 = 0x7C,
++    eVK_F14 = 0x7D,
++    eVK_F15 = 0x7E,
++};
++
++// {cfa32f9b-023c-420e-9056-6832b74f89b4}
++SL_STRUCT_BEGIN(PCLOptions, StructType({ 0xcfa32f9b, 0x023c, 0x420e, { 0x90, 0x56, 0x68, 0x32, 0xb7, 0x4f, 0x89, 0xb4 } }), kStructVersion1)
++    //! Specifies the hot-key which should be used instead of custom message for PC latency marker
++    //! Possible values: VK_F13, VK_F14, VK_F15
++    PCLHotKey virtualKey = PCLHotKey::eUsePingMessage;
++    //! ThreadID for PCL messages
++    uint32_t idThread = 0;
++
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++// {cfa32f9b-023c-420e-9056-6832b74f89b5}
++SL_STRUCT_BEGIN(PCLState, StructType({ 0xcfa32f9b, 0x023c, 0x420e, { 0x90, 0x56, 0x68, 0x32, 0xb7, 0x4f, 0x89, 0xb5 } }), kStructVersion1)
++    //! Specifies PCL Windows message id (if PCLOptions::virtualKey is 0)
++    uint32_t statsWindowMessage;
++
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++enum class PCLMarker: uint32_t
++{
++    eSimulationStart = 0,
++    eSimulationEnd = 1,
++    eRenderSubmitStart = 2,
++    eRenderSubmitEnd = 3,
++    ePresentStart = 4,
++    ePresentEnd = 5,
++    //eInputSample = 6, // Deprecated
++    eTriggerFlash = 7,
++    ePCLatencyPing = 8,
++    eOutOfBandRenderSubmitStart = 9,
++    eOutOfBandRenderSubmitEnd = 10,
++    eOutOfBandPresentStart = 11,
++    eOutOfBandPresentEnd = 12,
++    eControllerInputSample = 13,
++    eDeltaTCalculation = 14,
++    eLateWarpPresentStart = 15,
++    eLateWarpPresentEnd = 16,
++    eCameraConstructed = 17,
++    eLateWarpRenderSubmitStart = 18,
++    eLateWarpRenderSubmitEnd = 19,
++    eVendorInternalAsyncPresentStart = 20,
++    eVendorInternalAsyncPresentEnd = 21,
++    eNumPresentsInBatch = 22,
++
++    eMaximum
++};
++
++// c++23 has to_underlying implementation
++#if __cplusplus == 202302L
++using to_underlying = std::to_underlying;
++#else
++// Return `enum class` member as value of underlying type (i.e. an int).  Basically same as:
++// static_cast<std::underlying_type_t<decltype(value)>>(value);
++// See c++23s std::to_underlying()
++template<class T>
++constexpr auto to_underlying(T value)
++{
++    return std::underlying_type_t<T>(value);
++}
++#endif
++
++// {cfa32f9b-023c-420e-9056-6832b74f89b6}
++SL_STRUCT_BEGIN(PCLHelper, StructType({ 0xcfa32f9b, 0x023c, 0x420e, { 0x90, 0x56, 0x68, 0x32, 0xb7, 0x4f, 0x89, 0xb6 } }), kStructVersion1)
++    PCLHelper(PCLMarker m) : BaseStructure(PCLHelper::s_structType, kStructVersion1), marker(m) {};
++    PCLMarker get() const { return marker; };
++private:
++    PCLMarker marker;
++SL_STRUCT_END()
++
++
++}
++
++//! Provides PCL settings
++//!
++//! Call this method to get stats etc.
++//!
++//! @param state Reference to a structure where states are returned
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slPCLGetState = sl::Result(sl::PCLState& state);
++
++//! Sets PCL marker
++//!
++//! Call this method to set specific PCL marker
++//!
++//! @param marker Specifies which marker to use
++//! @param frame Specifies current frame
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is thread safe.
++using PFun_slPCLSetMarker = sl::Result(sl::PCLMarker marker, const sl::FrameToken& frame);
++
++//! Sets PCL options
++//!
++//! Call this method to set PCL options.
++//!
++//! @param options Specifies options to use
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slPCLSetOptions = sl::Result(const sl::PCLOptions& options);
++
++//! HELPERS
++//! 
++inline sl::Result slPCLGetState(sl::PCLState& state)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeaturePCL, slPCLGetState);
++    return s_slPCLGetState(state);
++}
++
++inline sl::Result slPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeaturePCL, slPCLSetMarker);
++    return s_slPCLSetMarker(marker, frame);
++}
++
++inline sl::Result slPCLSetOptions(const sl::PCLOptions& options)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeaturePCL, slPCLSetOptions);
++    return s_slPCLSetOptions(options);
++}
+diff --git a/lib/webgpu/upscalers/streamline/sl_reflex.h b/lib/webgpu/upscalers/streamline/sl_reflex.h
+new file mode 100644
+index 0000000..c974483
+--- /dev/null
++++ b/lib/webgpu/upscalers/streamline/sl_reflex.h
+@@ -0,0 +1,233 @@
++/*
++* Copyright (c) 2022-2023 NVIDIA CORPORATION. All rights reserved
++*
++* Permission is hereby granted, free of charge, to any person obtaining a copy
++* of this software and associated documentation files (the "Software"), to deal
++* in the Software without restriction, including without limitation the rights
++* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++* copies of the Software, and to permit persons to whom the Software is
++* furnished to do so, subject to the following conditions:
++*
++* The above copyright notice and this permission notice shall be included in all
++* copies or substantial portions of the Software.
++*
++* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++* SOFTWARE.
++*/ 
++
++#pragma once
++
++#include "sl_pcl.h"
++
++namespace sl
++{
++
++enum ReflexMode
++{
++    eOff,
++    eLowLatency,
++    eLowLatencyWithBoost,
++
++    // ReflexMode is a C-enum (rather than enum class) so we can't add an eCount value 
++    // without polluting the global namespace (and conflicts with SMSCGMode::eCount in sl.dlss_g/defines.h)
++    ReflexMode_eCount
++};
++
++// {F03AF81A-6D0B-4902-A651-C4965E215434}
++SL_STRUCT_BEGIN(ReflexOptions, StructType({ 0xf03af81a, 0x6d0b, 0x4902, { 0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34 } }), kStructVersion1)
++    //! Specifies which mode should be used
++    ReflexMode mode = ReflexMode::eOff;
++    //! Specifies if frame limiting (FPS cap) is enabled (0 to disable, microseconds otherwise).
++    //! One benefit of using Reflex's FPS cap over other implementations is the driver would be aware and can provide better optimizations.
++    //! This setting is independent of ReflexOptions::mode; it can even be used with mode == ReflexMode::eOff.
++    //! The value is used each time you call slReflexSetOptions/slSetData, make sure to initialize when changing one of the other Reflex options during frame limiting.
++    //! It is overridden (ignored) by frameLimitUs if set in sl.reflex.json in non-production builds.
++    uint32_t frameLimitUs = 0;
++    //! This should only be enabled in specific scenarios with subtle caveats.
++    //! Most integrations should leave unset unless advised otherwise by the Reflex team
++    bool useMarkersToOptimize = false;
++    //! Specifies the hot-key which should be used instead of custom message for PC latency marker
++    //! Possible values: VK_F13, VK_F14, VK_F15
++    uint16_t virtualKey = 0;
++    //! ThreadID for PCL Stats messages
++    //! Most integrations should leave unset unless advised otherwise by the Reflex team
++    uint32_t idThread = 0;
++
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++// {0D569B37-A1C8-4453-BE4D-40F4DE57952B}
++SL_STRUCT_BEGIN(ReflexReport, StructType({ 0xd569b37, 0xa1c8, 0x4453, { 0xbe, 0x4d, 0x40, 0xf4, 0xde, 0x57, 0x95, 0x2b } }), kStructVersion1)
++    //! Various latency related stats
++    uint64_t frameID{};
++    uint64_t inputSampleTime{};
++    uint64_t simStartTime{};
++    uint64_t simEndTime{};
++    uint64_t renderSubmitStartTime{};
++    uint64_t renderSubmitEndTime{};
++    uint64_t presentStartTime{};
++    uint64_t presentEndTime{};
++    uint64_t driverStartTime{};
++    uint64_t driverEndTime{};
++    uint64_t osRenderQueueStartTime{};
++    uint64_t osRenderQueueEndTime{};
++    uint64_t gpuRenderStartTime{};
++    uint64_t gpuRenderEndTime{};
++    uint32_t gpuActiveRenderTimeUs{};
++    uint32_t gpuFrameTimeUs{};
++    //! IMPORTANT: This struct cannot have new members because it is arrayed by ReflexState.
++SL_STRUCT_END()
++
++// {68bb0632-5e1c-402b-899d-b49f633c56c2}
++SL_STRUCT_BEGIN(ReflexReport2, StructType({ 0x68bb0632, 0x5e1c, 0x402b, { 0x89, 0x9d, 0xb4, 0x9f, 0x63, 0x3c, 0x56, 0xc2 } }), kStructVersion1)
++    //! Various latency related stats
++    uint64_t cameraConstructedTime{};
++    uint32_t crossAdapterCopyTimeUs{};
++    //! IMPORTANT: This struct cannot have new members because it is arrayed by ReflexState.
++SL_STRUCT_END()
++
++constexpr int kReflexFrameReportCount = 64;
++
++// {F0BB5985-DAF9-4728-B2FD-AE80A2BD7989}
++SL_STRUCT_BEGIN(ReflexState, StructType({ 0xf0bb5985, 0xdaf9, 0x4728, { 0xb2, 0xfd, 0xae, 0x80, 0xa2, 0xbd, 0x79, 0x89 } }), kStructVersion2)
++    //! Specifies if low-latency mode is available or not
++    bool lowLatencyAvailable = false;
++    //! Specifies if the frameReport below contains valid data or not
++    bool latencyReportAvailable = false;
++    //! Specifies low latency Windows message id (if ReflexOptions::virtualKey is 0)
++    uint32_t statsWindowMessage;
++    //! Reflex report per frame
++    ReflexReport frameReport[kReflexFrameReportCount];
++    //! Specifies ownership of flash indicator toggle (true = driver, false = application)
++    bool flashIndicatorDriverControlled = false;
++    // kStructVersion2
++    //! Reflex report per frame
++    ReflexReport2 frameReport2[kReflexFrameReportCount];
++
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++// {c83cbb02-b4e2-4260-9ca2-d0c3de3a9684}
++SL_STRUCT_BEGIN(ReflexCameraData, StructType({ 0xc83cbb02, 0xb4e2, 0x4260, { 0x9c, 0xa2, 0xd0, 0xc3, 0xde, 0x3a, 0x96, 0x84 } }), kStructVersion1)
++    float4x4 worldToViewMatrix;
++    float4x4 viewToClipMatrix;
++    float4x4 prevRenderedWorldToViewMatrix;
++    float4x4 prevRenderedViewToClipMatrix;
++
++    //! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++// {8b960090-a807-4c85-b02f-1069950d066c}
++SL_STRUCT_BEGIN(ReflexPredictedCameraData, StructType({ 0x8b960090, 0xa807, 0x4c85, { 0xb0, 0x2f, 0x10, 0x69, 0x95, 0x0d, 0x06, 0x6c } }), kStructVersion1)
++    float4x4 predictedWorldToViewMatrix;
++    float4x4 predictedViewToClipMatrix;
++
++//! IMPORTANT: New members go here or if optional can be chained in a new struct, see sl_struct.h for details
++SL_STRUCT_END()
++
++using MarkerUnderlying = std::underlying_type_t<PCLMarker>;
++
++// {E268B3DC-F963-4C37-9776-AF048E132621}
++SL_STRUCT_BEGIN(ReflexHelper, StructType({ 0xe268b3dc, 0xf963, 0x4c37, { 0x97, 0x76, 0xaf, 0x4, 0x8e, 0x13, 0x26, 0x21 } }), kStructVersion1)
++    ReflexHelper(MarkerUnderlying m) : BaseStructure(ReflexHelper::s_structType, kStructVersion1), marker(m) {};
++    ReflexHelper(PCLMarker m) : BaseStructure(ReflexHelper::s_structType, kStructVersion1), marker(to_underlying(m)) {};
++    operator MarkerUnderlying () const { return marker; };
++private:
++    // May be kReflexMarkerSleep which is not a valid PCLMarker value
++    MarkerUnderlying marker;
++SL_STRUCT_END()
++
++
++}
++
++//! Provides Reflex settings
++//!
++//! Call this method to check if Reflex is on, get stats etc.
++//!
++//! @param state Reference to a structure where states are returned
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slReflexGetState = sl::Result(sl::ReflexState& state);
++
++//! Tells reflex to sleep the app
++//!
++//! Call this method to invoke Reflex sleep in your application.
++//!
++//! @param frame Specifies current frame
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is thread safe.
++using PFun_slReflexSleep = sl::Result(const sl::FrameToken& frame);
++
++//! Sets Reflex options
++//!
++//! Call this method to turn Reflex on/off, change mode etc.
++//!
++//! @param options Specifies options to use
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is NOT thread safe.
++using PFun_slReflexSetOptions = sl::Result(const sl::ReflexOptions& options);
++
++//! Sets Reflex camera data
++//!
++//! Call this method to inform Reflex of upcoming camera data
++//!
++//! @param viewport The viewport the camera corresponds to
++//! @param frame The frame to set camera data for
++//! @param inCameraData Camera data for an upcoming render frame
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is thread safe.
++using PFun_slReflexSetCameraData = sl::Result(const sl::ViewportHandle& viewport, const sl::FrameToken& frame, const sl::ReflexCameraData& inCameraData);
++
++//! Gets predicted Reflex camera data
++//!
++//! Call this method to get a prediction of upcoming camera data
++//!
++//! @param viewport The viewport the camera corresponds to
++//! @param frame The frame to get camera data for (if available)
++//! @param outCameraData Predicted Camera data for an upcoming render frame
++//! @return sl::ResultCode::eOk if successful, error code otherwise (see sl_result.h for details)
++//!
++//! This method is thread safe.
++using PFun_slReflexGetPredictedCameraData = sl::Result(const sl::ViewportHandle& viewport, const sl::FrameToken& frame, sl::ReflexPredictedCameraData& outCameraData);
++
++//! HELPERS
++//! 
++inline sl::Result slReflexGetState(sl::ReflexState& state)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureReflex, slReflexGetState);
++    return s_slReflexGetState(state);
++}
++
++inline sl::Result slReflexSleep(const sl::FrameToken& frame)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureReflex, slReflexSleep);
++    return s_slReflexSleep(frame);
++}
++
++inline sl::Result slReflexSetOptions(const sl::ReflexOptions& options)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureReflex, slReflexSetOptions);
++    return s_slReflexSetOptions(options);
++}
++
++inline sl::Result slReflexSetCameraData(const sl::ViewportHandle& viewport, const sl::FrameToken& frame, const sl::ReflexCameraData& inCameraData)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureReflex, slReflexSetCameraData);
++    return s_slReflexSetCameraData(viewport, frame, inCameraData);
++}
++
++inline sl::Result slReflexGetPredictedCameraData(const sl::ViewportHandle& viewport, const sl::FrameToken& frame, sl::ReflexPredictedCameraData& outCameraData)
++{
++    SL_FEATURE_FUN_IMPORT_STATIC(sl::kFeatureReflex, slReflexGetPredictedCameraData);
++    return s_slReflexGetPredictedCameraData(viewport, frame, outCameraData);
++}
++
 diff --git a/lib/webgpu/upscalers/streamline/sl_result.h b/lib/webgpu/upscalers/streamline/sl_result.h
 new file mode 100644
 index 0000000..659fc58
@@ -29533,10 +31941,20 @@ index 0000000..1848f70
 +
 +}
 diff --git a/lib/window.cpp b/lib/window.cpp
-index 643a02b..00c1467 100644
+index 643a02b..c59ae29 100644
 --- a/lib/window.cpp
 +++ b/lib/window.cpp
-@@ -526,6 +526,31 @@ void process_event(SDL_Event& event) {
+@@ -59,6 +59,9 @@ constexpr Module Log{"aurora::window"};
+ SDL_Window* g_window;
+ SDL_Renderer* g_renderer;
+ float g_frameBufferScale = 0.f;
++// AI upscalers (DLSS, FSR, XeSS): render size = output size / ratio, like modern games. 0 = off.
++float g_upscalerRenderRatio = 0.f;
++uint32_t g_upscalerPictureLines = 0;
+ std::atomic_bool g_frameBufferAspectFit = true;
+ std::atomic_bool g_forceAspect169{false};
+ std::atomic_bool g_presentSurfaceFill = false;
+@@ -526,6 +529,31 @@ void process_event(SDL_Event& event) {
        .sdl = event,
    });
  }
@@ -29568,7 +31986,7 @@ index 643a02b..00c1467 100644
  } // namespace
  
  const AuroraEvent* poll_events() {
-@@ -536,12 +561,18 @@ const AuroraEvent* poll_events() {
+@@ -536,12 +564,18 @@ const AuroraEvent* poll_events() {
    SDL_Event event;
    // Clear out the previous scroll values to prevent ghost input
    gamepad::set_mouse_scroll(0, 0);
@@ -29591,7 +32009,7 @@ index 643a02b..00c1467 100644
      }
    }
    while (true) {
-@@ -551,7 +582,7 @@ const AuroraEvent* poll_events() {
+@@ -551,7 +585,7 @@ const AuroraEvent* poll_events() {
        hasEvent = SDL_PollEvent(&event);
      }
      if (hasEvent) {
@@ -29600,3 +32018,85 @@ index 643a02b..00c1467 100644
      } else {
        break;
      }
+@@ -718,11 +752,24 @@ AuroraWindowSize get_window_size() {
+   int fb_w = native_fb_w;
+   int fb_h = native_fb_h;
+   const auto [baseW, baseH] = vi::configured_fb_size();
+-  if (g_forceAspect169.load(std::memory_order_acquire) && native_fb_w > 0 && native_fb_h > 0) {
+-    if (g_frameBufferScale > 0.f && baseW > 0 && baseH > 0) {
++  const float fbScale = g_frameBufferScale;
++  if (g_upscalerRenderRatio > 0.f && g_upscalerPictureLines > 0 && baseH > 0 && native_fb_w > 0 &&
++      native_fb_h > 0) {
++    // AI upscaler (DLSS, FSR, XeSS): the shown picture is the 16:9 output divided by the mode's
++    // ratio, in both directions; the frame buffer keeps its extra lines below the picture. Never
++    // above the output (the upscalers only enlarge), so native AA (DLAA) is exactly the output.
++    const float outW = std::min(static_cast<float>(native_fb_w), static_cast<float>(native_fb_h) * 16.f / 9.f);
++    const float outH = std::min(static_cast<float>(native_fb_h), static_cast<float>(native_fb_w) * 9.f / 16.f);
++    const float pictureH = std::floor(outH / g_upscalerRenderRatio);
++    fb_w = std::max(16, static_cast<int>(std::floor(outW / g_upscalerRenderRatio)));
++    // Rounded up: the picture is the frame buffer's lines * 448 / 528, rounded down.
++    fb_h = std::max(16, static_cast<int>(std::ceil(pictureH * static_cast<float>(baseH) /
++                                                   static_cast<float>(g_upscalerPictureLines))));
++  } else if (g_forceAspect169.load(std::memory_order_acquire) && native_fb_w > 0 && native_fb_h > 0) {
++    if (fbScale > 0.f && baseW > 0 && baseH > 0) {
+       const auto [scaledW, scaledH] =
+           scale_frame_buffer_to_aspect(static_cast<int>(baseW), static_cast<int>(baseH),
+-                                       g_frameBufferScale, 16.f / 9.f);
++                                       fbScale, 16.f / 9.f);
+       fb_w = scaledW;
+       fb_h = scaledH;
+     } else {
+@@ -732,8 +779,8 @@ AuroraWindowSize get_window_size() {
+                       std::max(1, static_cast<int>(std::lround(native_fb_w * (9.f / 16.f)))));
+     }
+   } else if (g_frameBufferAspectFit.load(std::memory_order_acquire) && baseW > 0 && baseH > 0) {
+-    float renderScale = g_frameBufferScale > 0.f ? g_frameBufferScale : 1.f;
+-    if (g_frameBufferScale <= 0.f) {
++    float renderScale = fbScale > 0.f ? fbScale : 1.f;
++    if (fbScale <= 0.f) {
+       renderScale = std::min(static_cast<float>(native_fb_w) / static_cast<float>(baseW),
+                              static_cast<float>(native_fb_h) / static_cast<float>(baseH));
+       if (renderScale < 1.f) {
+@@ -742,9 +789,9 @@ AuroraWindowSize get_window_size() {
+     }
+     fb_w = std::max(1, static_cast<int>(std::lround(static_cast<float>(baseW) * renderScale)));
+     fb_h = std::max(1, static_cast<int>(std::lround(static_cast<float>(baseH) * renderScale)));
+-  } else if (g_frameBufferScale > 0.f && baseW > 0 && baseH > 0) {
++  } else if (fbScale > 0.f && baseW > 0 && baseH > 0) {
+     const auto [scaledW, scaledH] =
+-        scale_frame_buffer_to_aspect(static_cast<int>(baseW), static_cast<int>(baseH), g_frameBufferScale,
++        scale_frame_buffer_to_aspect(static_cast<int>(baseW), static_cast<int>(baseH), fbScale,
+                                      static_cast<float>(fb_w) / static_cast<float>(fb_h));
+     fb_w = scaledW;
+     fb_h = scaledH;
+@@ -939,6 +986,18 @@ void set_frame_buffer_scale(float scale) {
+   request_frame_buffer_resize();
+ }
+ 
++void set_upscaler_render_ratio(float ratio, uint32_t pictureLines) {
++  if (!(ratio > 0.f) || pictureLines == 0) {
++    ratio = 0.f;
++  }
++  if (g_upscalerRenderRatio == ratio && g_upscalerPictureLines == pictureLines) {
++    return;
++  }
++  g_upscalerRenderRatio = ratio;
++  g_upscalerPictureLines = pictureLines;
++  request_frame_buffer_resize();
++}
++
+ void set_frame_buffer_aspect_fit(bool fit) {
+   if (g_frameBufferAspectFit.exchange(fit, std::memory_order_acq_rel) == fit) {
+     return;
+diff --git a/lib/window.hpp b/lib/window.hpp
+index 1ce6b4f..4cfbcd3 100644
+--- a/lib/window.hpp
++++ b/lib/window.hpp
+@@ -55,6 +55,7 @@ void request_frame_buffer_resize();
+ // Applies swapchain resizes and surface refreshes queued by window events. GX producer, frame begin.
+ void apply_pending_surface_changes() noexcept;
+ void set_frame_buffer_scale(float scale);
++void set_upscaler_render_ratio(float ratio, uint32_t pictureLines);
+ void set_frame_buffer_aspect_fit(bool fit);
+ void set_force_aspect_16_9(bool force);
+ void set_present_surface_fill(bool fill);

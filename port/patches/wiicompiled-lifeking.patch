@@ -1232,10 +1232,10 @@ index 0000000..15ca9df
 +
 +} // namespace HangWatch
 diff --git a/runtime/include/hle_stubs.h b/runtime/include/hle_stubs.h
-index e3ba175..258804b 100644
+index e3ba175..ed5be5b 100644
 --- a/runtime/include/hle_stubs.h
 +++ b/runtime/include/hle_stubs.h
-@@ -17,7 +17,72 @@ void VI_HLE_WaitForNextRetracePoll();
+@@ -17,7 +17,78 @@ void VI_HLE_WaitForNextRetracePoll();
  // for the GXCopyDisp producer path and false for retrace-context presents.
  void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace);
  bool VI_HLE_IsAdvancingRetrace();
@@ -1262,6 +1262,12 @@ index e3ba175..258804b 100644
 +float GX_HLE_FieldOfViewScale();
 +// Keeps the game's own field of view while on (nested): for a 3D model drawn inside a menu.
 +void GX_HLE_SuppressFieldOfView(bool suppress);
++// My Life as a King's first person camera (lifeking_camera.cpp): while on, a world camera's near plane
++// comes closer on the GPU (as above 100% field of view), so walls and the king's own body right in
++// front of the eyes are not cut off. The fog follows (gx_pixel.cpp).
++void GX_HLE_SetCloseNearPlane(bool on);
++// The near plane of a world camera is brought closer (field of view above 100%, or the above).
++bool GX_HLE_NearPlaneCloser();
 +// Half the width of the game's 2D UI screen (448 high), from its last orthographic projection; 0 if none.
 +float GX_HLE_UiOrthoHalfWidth();
 +// While on, a perspective projection's screen offset (NDC) moves towards (anchorX, anchorY) by
@@ -1308,7 +1314,7 @@ index e3ba175..258804b 100644
  void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros);
  void Audio_HLE_Poll(CpuContext* ctx);
  // Deferred twin of Audio_HLE_Poll for the long host waits that already service
-@@ -47,3 +112,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
+@@ -47,3 +118,22 @@ extern "C" void OS_HLE_EndDeferredGuestCallbacks();
  #define PPC_NATIVE_OVERRIDE_VOID(addr_hex, name, arg_list, call_list) \
      [[maybe_unused]] static void native_signature_##addr_hex arg_list { name call_list; } \
      REGISTER_NATIVE_FUNCTION(0x##addr_hex, name)
@@ -1333,7 +1339,7 @@ index e3ba175..258804b 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..0d103a3
+index 0000000..f7c59fe
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,11 @@
@@ -1341,7 +1347,7 @@ index 0000000..0d103a3
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "1.4"
++#define LIFEKING_VERSION "1.5"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 +
 +// KingLife 1.0/1.1 locked the language to English (Liara, 2026-12-03). Unlocked again on 2026-12-04
@@ -1414,7 +1420,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..c19f93f 100644
+index ea5a12b..445494d 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -20,6 +20,7 @@
@@ -1435,7 +1441,7 @@ index ea5a12b..c19f93f 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -50,7 +54,108 @@ struct RuntimeUserConfig {
+@@ -50,7 +54,115 @@ struct RuntimeUserConfig {
      std::optional<bool> disableCopyFilter;
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
@@ -1530,6 +1536,13 @@ index ea5a12b..c19f93f 100644
 +    // highest of those the screen's refresh rate allows. After a restart.
 +    std::optional<int64_t> gameFps;
 +    std::optional<float> mouseSensitivity;  // camera.mouse_sensitivity, 1 = the default
++    // [camera] first person (My Life as a King, lifeking_camera.cpp): first_person (off by default),
++    // first_person_sensitivity (1 = the default look speed), first_person_body (the king's body seen
++    // looking down), first_person_comments (his self-aware comments).
++    std::optional<bool> firstPerson;
++    std::optional<float> firstPersonSensitivity;
++    std::optional<bool> firstPersonBody;
++    std::optional<bool> firstPersonComments;
 +    // [ui_scale] <category> = 0.5..1: how big each kind of on-screen element is drawn, per category
 +    // (My Life as a King, lifeking_ui_scale.cpp). A missing category is the game's own size (1).
 +    std::map<std::string, float> uiScale;
@@ -1544,7 +1557,7 @@ index ea5a12b..c19f93f 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,11 +191,20 @@ struct RuntimeUserConfig {
+@@ -86,11 +198,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1565,7 +1578,7 @@ index ea5a12b..c19f93f 100644
      // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
      std::optional<bool> motionTrick;
      std::optional<int32_t> motionTrickSensitivity;
-@@ -113,6 +227,7 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
+@@ -113,6 +234,7 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
  }
  
  inline constexpr const char* kConfigFileName = "Config.toml";
@@ -1573,7 +1586,7 @@ index ea5a12b..c19f93f 100644
  inline constexpr const char* kApplicationDirectoryName = "WiiCompiled";
  
  // Portable layout. A directory holding kPortableMarkerFileName is a portable root; every piece of
-@@ -139,13 +254,37 @@ inline std::string Trim(std::string_view text) {
+@@ -139,13 +261,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1612,7 +1625,7 @@ index ea5a12b..c19f93f 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +307,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +314,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1621,7 +1634,7 @@ index ea5a12b..c19f93f 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +326,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +333,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1635,7 +1648,7 @@ index ea5a12b..c19f93f 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -290,14 +436,81 @@ inline void EnsureConfigFile() {
+@@ -290,14 +443,81 @@ inline void EnsureConfigFile() {
                "gx_worker = true\n"
                "disable_copy_filter = true\n"
                "show_fps = true\n"
@@ -1725,7 +1738,7 @@ index ea5a12b..c19f93f 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -400,6 +613,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +620,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      }
  
      config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
@@ -1733,7 +1746,7 @@ index ea5a12b..c19f93f 100644
      config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
      if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
          config.motionTrickSensitivity = *value;
-@@ -439,6 +653,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +660,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1744,7 +1757,7 @@ index ea5a12b..c19f93f 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,8 +682,123 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,8 +689,127 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -1810,6 +1823,10 @@ index ea5a12b..c19f93f 100644
 +    config.cameraMode = FindConfigValue<std::string>(document, "camera", "mode");
 +    config.gameFps = FindConfigValue<int64_t>(document, "video", "game_fps");
 +    config.mouseSensitivity = FindConfigFloat(document, "camera", "mouse_sensitivity");
++    config.firstPerson = FindConfigValue<bool>(document, "camera", "first_person");
++    config.firstPersonSensitivity = FindConfigFloat(document, "camera", "first_person_sensitivity");
++    config.firstPersonBody = FindConfigValue<bool>(document, "camera", "first_person_body");
++    config.firstPersonComments = FindConfigValue<bool>(document, "camera", "first_person_comments");
 +    if (document.contains("ui_scale") && document.at("ui_scale").is_table()) {
 +        for (const auto& [key, value] : document.at("ui_scale").as_table()) {
 +            (void)value;
@@ -1868,7 +1885,7 @@ index ea5a12b..c19f93f 100644
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
          value && (*value & ~0x10u) == 0) {
          config.disabledPostProcessingPaths = *value & 0x10u;
-@@ -518,6 +851,21 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -518,6 +862,21 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          AppendOverlayRoots(config, *roots);
      }
  
@@ -1890,7 +1907,7 @@ index ea5a12b..c19f93f 100644
      return config;
  }
  
-@@ -618,6 +966,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +977,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1905,7 +1922,7 @@ index ea5a12b..c19f93f 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +1021,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +1032,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1920,7 +1937,7 @@ index ea5a12b..c19f93f 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +1044,241 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +1055,261 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -2059,6 +2076,26 @@ index ea5a12b..c19f93f 100644
 +    return WriteSetting("camera", "mouse_sensitivity", formatted.str());
 +}
 +
++inline bool SetFirstPerson(bool value) {
++    Mutable().firstPerson = value;
++    return WriteSetting("camera", "first_person", value ? "true" : "false");
++}
++inline bool SetFirstPersonSensitivity(float value) {
++    value = std::clamp(value, kMinMouseSensitivity, kMaxMouseSensitivity);
++    Mutable().firstPersonSensitivity = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("camera", "first_person_sensitivity", formatted.str());
++}
++inline bool SetFirstPersonBody(bool value) {
++    Mutable().firstPersonBody = value;
++    return WriteSetting("camera", "first_person_body", value ? "true" : "false");
++}
++inline bool SetFirstPersonComments(bool value) {
++    Mutable().firstPersonComments = value;
++    return WriteSetting("camera", "first_person_comments", value ? "true" : "false");
++}
++
 +inline bool SetShadowSoftness(float value) {
 +    Mutable().shadowSoftness = value;
 +    std::ostringstream formatted;
@@ -2162,7 +2199,7 @@ index ea5a12b..c19f93f 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -719,6 +1313,20 @@ inline bool SetRumbleEnabled(bool value) {
+@@ -719,6 +1344,20 @@ inline bool SetRumbleEnabled(bool value) {
      return WriteSetting("controller", "rumble", value ? "true" : "false");
  }
  
@@ -2183,7 +2220,7 @@ index ea5a12b..c19f93f 100644
  inline bool MotionTrickEnabled(bool fallback = false) {
      return Get().motionTrick.value_or(fallback);
  }
-@@ -848,6 +1456,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1487,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -2194,7 +2231,7 @@ index ea5a12b..c19f93f 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1591,298 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1622,306 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -2336,6 +2373,14 @@ index ea5a12b..c19f93f 100644
 +    const float value = Get().mouseSensitivity.value_or(fallback);
 +    return std::isfinite(value) ? std::clamp(value, kMinMouseSensitivity, kMaxMouseSensitivity) : fallback;
 +}
++
++inline bool FirstPerson() { return Get().firstPerson.value_or(false); }
++inline float FirstPersonSensitivity() {
++    const float value = Get().firstPersonSensitivity.value_or(1.0f);
++    return std::isfinite(value) ? std::clamp(value, kMinMouseSensitivity, kMaxMouseSensitivity) : 1.0f;
++}
++inline bool FirstPersonBody() { return Get().firstPersonBody.value_or(true); }
++inline bool FirstPersonComments() { return Get().firstPersonComments.value_or(true); }
 +
 +inline std::string ShadowDistance(std::string_view fallback = "medium") {
 +    const auto& value = Get().shadowDistance;
@@ -2493,7 +2538,7 @@ index ea5a12b..c19f93f 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -993,6 +1893,31 @@ inline bool TextureDumps(bool fallback = false) {
+@@ -993,6 +1932,31 @@ inline bool TextureDumps(bool fallback = false) {
      return Get().textureDumps.value_or(fallback);
  }
  
@@ -2525,7 +2570,7 @@ index ea5a12b..c19f93f 100644
  inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
      return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
  }
-@@ -1036,7 +1961,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +2000,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -2546,7 +2591,7 @@ index ea5a12b..c19f93f 100644
  }
  
  /// The canonical Retro Rewind installation the frontend owns, or "" when none is recorded.
-@@ -1102,6 +2039,9 @@ inline void LogLoadedConfig() {
+@@ -1102,6 +2078,9 @@ inline void LogLoadedConfig() {
              if (config.textureDumps) {
                  std::cout << " texture_dumps=" << (*config.textureDumps ? "true" : "false");
              }
@@ -10894,7 +10939,7 @@ index b8270a9..dfe62fc 100644
  }
  
 diff --git a/runtime/src/hle/gx/gx_pixel.cpp b/runtime/src/hle/gx/gx_pixel.cpp
-index 68182a5..d10f141 100644
+index 68182a5..c7649f2 100644
 --- a/runtime/src/hle/gx/gx_pixel.cpp
 +++ b/runtime/src/hle/gx/gx_pixel.cpp
 @@ -1,11 +1,13 @@
@@ -10920,7 +10965,7 @@ index 68182a5..d10f141 100644
 +    // the GPU (ApplyFieldOfView, gx_transform.cpp), so with the game's own near plane every depth read
 +    // as nearer: fog covered the castle on the title screen. The fog gets the same near plane, so it
 +    // stays at the distances the game set, whatever the field of view.
-+    if ((t & 0x08u) == 0 && GX_HLE_FieldOfViewScale() > 1.0f && nz > 0.0f && nz < 1.0f && fz > nz) {
++    if ((t & 0x08u) == 0 && GX_HLE_NearPlaneCloser() && nz > 0.0f && nz < 1.0f && fz > nz) {
 +        nz /= kGX_HLE_FieldOfViewNearDivisor;
 +    }
      GxWorker::Run([=] { GXSetFog((GXFogType)t, sz, ez, nz, fz, color); });
@@ -11041,7 +11086,7 @@ index 0f79533..a848636 100644
          // The CPU-side SDK reads the GXTexObj at call time; the texture data itself is read later.
          std::optional<TexObjBytes> bytes;
 diff --git a/runtime/src/hle/gx/gx_transform.cpp b/runtime/src/hle/gx/gx_transform.cpp
-index 54e15fa..3683d32 100644
+index 54e15fa..7c24c47 100644
 --- a/runtime/src/hle/gx/gx_transform.cpp
 +++ b/runtime/src/hle/gx/gx_transform.cpp
 @@ -1,6 +1,14 @@
@@ -11079,7 +11124,7 @@ index 54e15fa..3683d32 100644
      GxWorker::Run([l, t, w, h] { GXSetScissor(l, t, w, h); });
  }
  PPC_NATIVE_OVERRIDE_VOID(80173430, GX__SetScissor_80173430, (uint32_t l, uint32_t t, uint32_t w, uint32_t h), (l, t, w, h));
-@@ -112,10 +126,209 @@ PPC_NATIVE_OVERRIDE_VOID(80173430, GX__SetScissor_80173430, (uint32_t l, uint32_
+@@ -112,10 +126,216 @@ PPC_NATIVE_OVERRIDE_VOID(80173430, GX__SetScissor_80173430, (uint32_t l, uint32_
  // Projection
  // ============================================================================
  
@@ -11147,6 +11192,12 @@ index 54e15fa..3683d32 100644
 +    g_fieldOfViewSuppressed.fetch_add(suppress ? 1 : -1, std::memory_order_relaxed);
 +}
 +
++static std::atomic<bool> g_closeNearPlane{false};
++void GX_HLE_SetCloseNearPlane(bool on) { g_closeNearPlane.store(on, std::memory_order_relaxed); }
++bool GX_HLE_NearPlaneCloser() {
++    return GX_HLE_FieldOfViewScale() > 1.0f || g_closeNearPlane.load(std::memory_order_relaxed);
++}
++
 +// Half the width of the last 2D (orthographic) projection 448 units high: the game's UI screen,
 +// 320 in 4:3 and 422 in 16:9 for My Life as a King. 0 until one is seen.
 +static std::atomic<float> g_uiOrthoHalfWidth{0.0f};
@@ -11196,7 +11247,8 @@ index 54e15fa..3683d32 100644
 +    NoteOrtho(m, pt);
 +    ApplyScreenRemap(m, pt);
 +    const float scale = GX_HLE_FieldOfViewScale();
-+    if (pt != GX_PERSPECTIVE || scale == 1.0f || !(m[0] > 0.0f && m[0] <= kWorldCameraMaxCot)) {
++    const bool closer = GX_HLE_NearPlaneCloser();
++    if (pt != GX_PERSPECTIVE || (scale == 1.0f && !closer) || !(m[0] > 0.0f && m[0] <= kWorldCameraMaxCot)) {
 +        return;
 +    }
 +    m[0] /= scale;
@@ -11208,7 +11260,7 @@ index 54e15fa..3683d32 100644
 +    // only for a camera with a near plane under 1 (the world's; the square shadow camera has n = 20),
 +    // the near plane is brought closer. As the SDK builds it (C_MTXPerspective / C_MTXFrustum):
 +    // m[10] = -n / (f - n), m[11] = -f * n / (f - n), so f = m[11] / m[10] and n = m[11] / (m[10] - 1).
-+    if (scale > 1.0f && m[10] != 0.0f && m[10] != 1.0f) {
++    if (closer && m[10] != 0.0f && m[10] != 1.0f) {
 +        const double farPlane = static_cast<double>(m[11]) / m[10];
 +        const double nearPlane = static_cast<double>(m[11]) / (static_cast<double>(m[10]) - 1.0);
 +        if (std::isfinite(farPlane) && std::isfinite(nearPlane) && nearPlane > 0.0 && nearPlane < 1.0 && farPlane > nearPlane) {
@@ -11290,7 +11342,7 @@ index 54e15fa..3683d32 100644
      UpdateProjectionVectorFromMatrix(m, (GXProjectionType)pt);
  }
  PPC_NATIVE_OVERRIDE_VOID(8017301c, GX__SetProjection_8017301c, (uint32_t ma, uint32_t pt), (ma, pt));
-@@ -126,7 +339,12 @@ extern "C" void GX__SetProjectionv_80173080(uint32_t pa) {
+@@ -126,7 +346,12 @@ extern "C" void GX__SetProjectionv_80173080(uint32_t pa) {
      GXProjectionType pt=(v[0]!=0.f)?GX_ORTHOGRAPHIC:GX_PERSPECTIVE;
      float m[16]={0.f}; m[0]=v[1]; m[5]=v[3]; m[10]=v[5]; m[11]=v[6];
      if(pt==GX_PERSPECTIVE){ m[2]=v[2]; m[6]=v[4]; m[14]=-1.f; } else { m[3]=v[2]; m[7]=v[4]; m[15]=1.f; }
@@ -12272,10 +12324,10 @@ index 0000000..3840c1e
 +} // namespace TouchControls
 diff --git a/runtime/src/hle/lifeking_camera.cpp b/runtime/src/hle/lifeking_camera.cpp
 new file mode 100644
-index 0000000..f26fab8
+index 0000000..7dacdc0
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_camera.cpp
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,737 @@
 +// My Life as a King (WFCPGD): the camera setting, Original or Modern (F10 > Controls "Camera", the
 +// game's Options menu, [camera] mode in Config.toml).
 +//
@@ -12341,6 +12393,7 @@ index 0000000..f26fab8
 +#include <chrono>
 +#include <cmath>
 +#include <cstdint>
++#include <cstdlib>
 +
 +namespace LifeKingCamera {
 +namespace {
@@ -12399,6 +12452,117 @@ index 0000000..f26fab8
 +
 +std::atomic<int> g_mode{0};
 +
++// First person (V, F10 > Controls "First person", [camera] first_person). It rides on the Modern
++// camera: while it is on, Modern runs even when the setting is Original, and the view is put at the
++// king's eyes. Off (the default) changes nothing.
++constexpr float kFpLowestPitch = -1.396f;   // -80 degrees (looking down)
++constexpr float kFpHighestPitch = 1.222f;   // +70 degrees (looking up)
++constexpr float kFpEnterTime = 0.45f;       // seconds of the smooth move in and out
++constexpr float kFpEyeFactor = 1.0f;        // eye height = this x the game's target height above the king
++constexpr float kFpMinEye = 0.6f;
++constexpr float kFpForward = 0.45f;         // the eye is this far in front of the head's centre
++constexpr float kFpLookDownForward = 0.55f; // and this much more looking straight down (the body below)
++constexpr float kFpLookAhead = 4.0f;        // the point looked at, this far along the view
++std::atomic<bool> g_fpOn{false};
++std::atomic<float> g_fpSensitivity{1.0f};
++std::atomic<bool> g_fpBody{true};
++std::atomic<bool> g_fpComments{true};
++std::atomic<bool> g_fpHideKing{false};      // asked of the scripts (menu_mouse.nut): hide the king's model
++float g_fpBlend = 0.0f;                     // 0 the Modern view, 1 the eyes (game thread)
++float g_fpYaw = 0.0f, g_fpPitch = 0.0f;     // where the eyes look (pitch up positive)
++float g_fpEyeEnv = -1.0f, g_fpForwardEnv = -1.0f;  // LIFEKING_FP_EYE / LIFEKING_FP_FORWARD (tests)
++
++bool ModernWanted() {
++    return g_mode.load(std::memory_order_relaxed) == 1 || g_fpOn.load(std::memory_order_relaxed);
++}
++
++// Self-aware comments: a short line now and then (see Comment below), shown by the overlay.
++struct CommentSet {
++    const char* const* english;
++    const char* const* french;
++    int count;
++};
++constexpr const char* kFeetEn[] = {
++    "Yes. These are indeed royal feet.",
++    "Two feet. Both mine. The kingdom is in good hands... and good shoes.",
++    "Hm. I always thought I was taller.",
++    "Note to self: royal boots need a polish.",
++};
++constexpr const char* kFeetFr[] = {
++    "Oui. Ce sont bien des pieds royaux.",
++    "Deux pieds. Tous les deux à moi. Le royaume est entre de bonnes mains... et de bonnes chaussures.",
++    "Hum. Je me croyais plus grand.",
++    "Note pour plus tard : faire cirer les bottes royales.",
++};
++constexpr const char* kSkyEn[] = {
++    "I cannot see my crown from here. I hope it is still there.",
++    "A fine sky. I shall allow it.",
++    "If I look up long enough, will the clouds bow?",
++};
++constexpr const char* kSkyFr[] = {
++    "Je ne vois pas ma couronne d'ici. J'espère qu'elle est toujours là.",
++    "Un beau ciel. Je l'autorise.",
++    "Si je regarde en l'air assez longtemps, les nuages vont-ils s'incliner ?",
++};
++constexpr const char* kBumpEn[] = {
++    "Ouch. Who put that there? Oh. Me.",
++    "Even a king cannot walk through walls. Yet.",
++    "I meant to do that.",
++    "Royal decree: this obstacle must move.",
++};
++constexpr const char* kBumpFr[] = {
++    "Aïe. Qui a mis ça là ? Ah. Moi.",
++    "Même un roi ne traverse pas les murs. Pas encore.",
++    "Je l'ai fait exprès.",
++    "Décret royal : cet obstacle doit se déplacer.",
++};
++constexpr const char* kEnterEn[] = {
++    "So this is what my kingdom looks like from in here.",
++    "Wait. Am I... inside my own head?",
++};
++constexpr const char* kEnterFr[] = {
++    "Voilà donc à quoi ressemble mon royaume, vu d'ici.",
++    "Attendez. Je suis... dans ma propre tête ?",
++};
++constexpr CommentSet kFeet{kFeetEn, kFeetFr, 4};
++constexpr CommentSet kSky{kSkyEn, kSkyFr, 3};
++constexpr CommentSet kBump{kBumpEn, kBumpFr, 4};
++constexpr CommentSet kEnter{kEnterEn, kEnterFr, 2};
++constexpr float kCommentShow = 4.5f;        // seconds on screen
++constexpr float kCommentCooldown = 25.0f;   // seconds before the next one
++constexpr float kLookDownTime = 2.0f;       // seconds looking at the feet before he says something
++constexpr float kLookUpTime = 2.5f;
++constexpr float kBumpTime = 0.8f;           // seconds pushing the stick without going anywhere
++constexpr float kFpBumpSpeed = 0.5f;        // units a second: slower than this, pushing, he is stuck
++Vec g_fpLastFollow;
++int g_fpLogged = 0;
++bool g_fpRecentre = false;                  // R3 / middle click in first person: look level again
++std::atomic<const char*> g_comment{nullptr};
++std::atomic<int64_t> g_commentTicks{0};     // steady_clock ticks when it appeared
++bool g_french = false;
++float g_commentWait = 0.0f;                 // cooldown left (game thread)
++float g_lookDown = 0.0f, g_lookUp = 0.0f, g_bump = 0.0f;
++bool g_enterSaid = false;
++float g_moveStick = 0.0f;                   // the main stick's push this frame, 0..1 (from FilterPad)
++unsigned g_commentSeed = 0x9E3779B9u;
++int g_lastCommentIndex = -1;
++const CommentSet* g_lastCommentSet = nullptr;
++
++void Comment(const CommentSet& set) {
++    if (!g_fpComments.load(std::memory_order_relaxed) || g_commentWait > 0.0f) return;
++    g_commentSeed = g_commentSeed * 1664525u + 1013904223u;
++    int index = static_cast<int>((g_commentSeed >> 16) % static_cast<unsigned>(set.count));
++    if (&set == g_lastCommentSet && index == g_lastCommentIndex) index = (index + 1) % set.count;
++    g_lastCommentSet = &set;
++    g_lastCommentIndex = index;
++    const char* line = (g_french ? set.french : set.english)[index];
++    g_commentTicks.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
++    g_comment.store(line, std::memory_order_relaxed);
++    g_commentWait = kCommentCooldown;
++    g_lookDown = g_lookUp = g_bump = 0.0f;
++    RT_LOGF("lifeking", "first person: the king says \"%s\"\n", line);
++}
++
 +// Input, from PADRead (game thread) and the mouse wheel (SDL's event thread).
 +std::atomic<int> g_wheelMilli{0};   // wheel notches x 1000 since the camera last looked, + towards the screen
 +bool g_watchInstalled = false;     // overlay thread only (LifeKing_CameraUpdateMouse)
@@ -12434,7 +12598,7 @@ index 0000000..f26fab8
 +bool SDLCALL WheelWatch(void*, SDL_Event* event) {
 +    // With a game menu open the wheel goes up and down its list instead (lifeking_menu_mouse.cpp).
 +    if (event->type == SDL_EVENT_MOUSE_WHEEL && event->wheel.which != SDL_TOUCH_MOUSEID &&
-+        g_mode.load(std::memory_order_relaxed) == 1 && !InputBindings::InputBlocked() &&
++        ModernWanted() && !InputBindings::InputBlocked() &&
 +        !LifeKing_GameMenuOpen()) {
 +        const float flip = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
 +        g_wheelMilli.fetch_add(static_cast<int>(std::lround(event->wheel.y * flip * 1000.0f)),
@@ -12478,6 +12642,10 @@ index 0000000..f26fab8
 +    g_wedgeScale.store(1.0f, std::memory_order_relaxed);
 +    g_cullPullBack.store(0.0f, std::memory_order_relaxed);
 +    g_resync = true;
++    // First person comes back in smoothly after a scene, a talk or the top view.
++    g_fpBlend = 0.0f;
++    g_fpHideKing.store(false, std::memory_order_relaxed);
++    GX_HLE_SetCloseNearPlane(false);
 +}
 +
 +void Update(CpuContext* ctx, uint32_t manager, uint32_t we) {
@@ -12538,14 +12706,43 @@ index 0000000..f26fab8
 +    }
 +    LogState("modern");
 +
++    // First person: moving in (on) or out (off) over kFpEnterTime. Entering, the eyes look where the
++    // Modern camera looked (behind the king, so along his way), level.
++    const bool fpOn = g_fpOn.load(std::memory_order_relaxed);
++    if (fpOn && g_fpBlend <= 0.0f) {
++        g_fpYaw = g_yaw + kPi;
++        g_fpPitch = 0.0f;
++        if (!g_enterSaid) {
++            g_enterSaid = true;
++            g_commentWait = 0.0f;
++            Comment(kEnter);
++        }
++    }
++    g_fpBlend = std::clamp(g_fpBlend + (fpOn ? dt : -dt) / kFpEnterTime, 0.0f, 1.0f);
++
 +    // Controls. The C-stick is the game's (the port turns both axes around, so pushed right it is
 +    // negative, pushed up negative): right turns the view right, up looks up, as in the original.
-+    g_yaw += kTurnSpeed * DeadZone(g_stickX) * dt;
-+    g_pitch = std::clamp(g_pitch + kTiltSpeed * DeadZone(g_stickY) * dt, kLowestPitch, kHighestPitch);
 +    // The mouse, held by the window: right turns the view right, up looks up, with no top speed.
 +    const float turn = kMouseTurn * g_mouseSensitivity.load(std::memory_order_relaxed);
-+    g_yaw -= turn * mouseX;
-+    g_pitch = std::clamp(g_pitch + turn * mouseY, kLowestPitch, kHighestPitch);
++    if (fpOn) {
++        // The eyes turn; the Modern camera stays behind them, for the way out.
++        const float k = g_fpSensitivity.load(std::memory_order_relaxed);
++        if (g_fpRecentre) {
++            g_fpRecentre = false;
++            g_fpPitch = 0.0f;
++        }
++        g_fpYaw += k * (kTurnSpeed * DeadZone(g_stickX) * dt - turn * mouseX);
++        g_fpPitch = std::clamp(g_fpPitch + k * (-kTiltSpeed * DeadZone(g_stickY) * dt - turn * mouseY),
++                               kFpLowestPitch, kFpHighestPitch);
++        if (g_fpYaw > kPi) g_fpYaw -= 2.0f * kPi;
++        if (g_fpYaw < -kPi) g_fpYaw += 2.0f * kPi;
++        g_yaw = g_fpYaw - kPi;
++    } else {
++        g_yaw += kTurnSpeed * DeadZone(g_stickX) * dt;
++        g_pitch = std::clamp(g_pitch + kTiltSpeed * DeadZone(g_stickY) * dt, kLowestPitch, kHighestPitch);
++        g_yaw -= turn * mouseX;
++        g_pitch = std::clamp(g_pitch + turn * mouseY, kLowestPitch, kHighestPitch);
++    }
 +    if (g_yaw > kPi) g_yaw -= 2.0f * kPi;
 +    if (g_yaw < -kPi) g_yaw += 2.0f * kPi;
 +    // The zoom eases to where the wheel and triggers ask, the same both ways (a notch in used to jump
@@ -12592,8 +12789,42 @@ index 0000000..f26fab8
 +        position = g_pivot + dir * along;
 +    }
 +
++    Vec look = g_pivot;
++    float wedge = 0.0f, pull = 0.0f;
++    if (g_fpBlend > 0.0f) {
++        // The eyes: over the king's position at the game's own target height (his head), a little in
++        // front of it along the view (so the head and crown are behind the camera, never around it),
++        // more so looking down, where his body and feet then come into the picture under the camera.
++        const float height = Memory::ReadFloat32(camera + 0x98u);
++        float eyeHeight = std::max(std::isfinite(height) ? height * kFpEyeFactor : 0.0f, kFpMinEye);
++        if (g_fpEyeEnv > 0.0f) eyeHeight = g_fpEyeEnv;
++        const Vec eye = follow + Vec{0.0f, eyeHeight, 0.0f};
++        const Vec flat{std::sin(g_fpYaw), 0.0f, std::cos(g_fpYaw)};
++        const float lookDown = std::clamp((-g_fpPitch - 0.6f) / 0.7f, 0.0f, 1.0f);
++        float forward = (g_fpForwardEnv >= 0.0f ? g_fpForwardEnv : kFpForward) + kFpLookDownForward * lookDown;
++        // Not into a wall in front of his nose.
++        const Vec ahead = eye + flat * forward;
++        const float clear = CallFloat(ctx, kCameraCollision, we, {eye.x, eye.y, eye.z, ahead.x, ahead.y, ahead.z});
++        if (std::isfinite(clear) && clear < forward - 1e-3f) forward = std::max(clear * 0.8f, 0.0f);
++        const Vec eyes = eye + flat * forward;
++        const Vec view{std::cos(g_fpPitch) * std::sin(g_fpYaw), std::sin(g_fpPitch), std::cos(g_fpPitch) * std::cos(g_fpYaw)};
++        const Vec seen = eyes + view * kFpLookAhead;
++        // Smooth in and out: both the camera and the point it looks at slide between the two views.
++        const float s = g_fpBlend * g_fpBlend * (3.0f - 2.0f * g_fpBlend);
++        position = position + (eyes - position) * s;
++        look = g_pivot + (seen - g_pivot) * s;
++        // The object wedge: its tip goes back behind the king, a little wider (things beside him).
++        wedge = 2.0f + 2.0f * lookDown;
++        pull = 1.5f;
++        g_fpHideKing.store(g_fpBlend >= 0.5f && !g_fpBody.load(std::memory_order_relaxed), std::memory_order_relaxed);
++        GX_HLE_SetCloseNearPlane(g_fpBlend >= 0.3f);
++    } else {
++        g_fpHideKing.store(false, std::memory_order_relaxed);
++        GX_HLE_SetCloseNearPlane(false);
++    }
++
 +    WriteVec(data + 0x74u, position);
-+    WriteVec(data + 0x8Cu, g_pivot);
++    WriteVec(data + 0x8Cu, look);
 +    Memory::Write32(data + 0x70u, Memory::Read32(data + 0x70u) & ~0x8u);
 +    WriteVec(camera + 0x54u, position);
 +    CallVoid(ctx, kUpdateFrustumCorners, camera);
@@ -12601,10 +12832,43 @@ index 0000000..f26fab8
 +    // The game's flat object wedge (lifeking_natives.cpp) misses what is beside the king under a camera
 +    // that looks down from far: opened by more the more it looks down and the farther it is.
 +    const float down = std::max(std::sin(g_pitch), 0.0f);
-+    g_wedgeScale.store(2.0f + 8.0f * down * std::max(along / 7.0f, 1.0f), std::memory_order_relaxed);
++    float modernWedge = 2.0f + 8.0f * down * std::max(along / 7.0f, 1.0f);
 +    // Its tip is the camera's spot: looking down, the ground at the bottom of the picture is behind it
 +    // (under the camera), so the tip goes back too, by more the farther and steeper the view.
-+    g_cullPullBack.store(along * (0.5f + 1.5f * down), std::memory_order_relaxed);
++    float modernPull = along * (0.5f + 1.5f * down);
++    if (g_fpBlend >= 1.0f) {
++        modernWedge = wedge;
++        modernPull = pull;
++    } else if (g_fpBlend > 0.0f) {
++        modernWedge = std::max(modernWedge, wedge);
++        modernPull = std::max(modernPull, pull);
++    }
++    g_wedgeScale.store(modernWedge, std::memory_order_relaxed);
++    g_cullPullBack.store(modernPull, std::memory_order_relaxed);
++
++    // Self-aware: a look at his own feet, up at the sky (where his crown should be), or a walk into a
++    // wall or someone, and the king says a word about it (the overlay shows it; F10 can turn it off).
++    g_commentWait = std::max(g_commentWait - dt, 0.0f);
++    if (g_fpBlend >= 1.0f) {
++        g_lookDown = g_fpPitch < -0.87f ? g_lookDown + dt : 0.0f;   // below -50 degrees
++        g_lookUp = g_fpPitch > 0.96f ? g_lookUp + dt : 0.0f;        // above +55 degrees
++        const float moved = std::sqrt((follow.x - g_fpLastFollow.x) * (follow.x - g_fpLastFollow.x) +
++                                      (follow.z - g_fpLastFollow.z) * (follow.z - g_fpLastFollow.z));
++        const float speed = dt > 0.0f ? moved / dt : 0.0f;
++        g_bump = (g_moveStick > 0.7f && speed < kFpBumpSpeed) ? g_bump + dt : 0.0f;
++        if (g_lookDown >= kLookDownTime) Comment(kFeet);
++        else if (g_lookUp >= kLookUpTime) Comment(kSky);
++        else if (g_bump >= kBumpTime) Comment(kBump);
++    } else {
++        g_lookDown = g_lookUp = g_bump = 0.0f;
++    }
++    g_fpLastFollow = follow;
++    if (g_fpBlend > 0.0f && g_fpLogged < 3) {
++        ++g_fpLogged;
++        RT_LOGF("lifeking", "first person: king at (%.2f, %.2f, %.2f), target height %.2f, camera height %.2f, distance %.2f\n",
++                follow.x, follow.y, follow.z, Memory::ReadFloat32(camera + 0x98u), Memory::ReadFloat32(camera + 0x78u),
++                Memory::ReadFloat32(camera + 0x70u));
++    }
 +    g_lastHoldTicks.store(now.time_since_epoch().count(), std::memory_order_relaxed);
 +}
 +
@@ -12626,6 +12890,43 @@ index 0000000..f26fab8
 +    if (std::isfinite(sensitivity)) LC::g_mouseSensitivity.store(std::clamp(sensitivity, 0.1f, 5.0f), std::memory_order_relaxed);
 +}
 +
++void LifeKing_HLE_SetFirstPerson(bool on) {
++    if (LC::g_fpOn.exchange(on, std::memory_order_relaxed) != on) {
++        RT_LOGF("lifeking", "first person: %s\n", on ? "on" : "off");
++    }
++}
++
++bool LifeKing_HLE_FirstPerson() { return LC::g_fpOn.load(std::memory_order_relaxed); }
++
++void LifeKing_HLE_SetFirstPersonOptions(float sensitivity, bool showBody, bool comments, bool french) {
++    if (std::isfinite(sensitivity)) LC::g_fpSensitivity.store(std::clamp(sensitivity, 0.1f, 5.0f), std::memory_order_relaxed);
++    LC::g_fpBody.store(showBody, std::memory_order_relaxed);
++    LC::g_fpComments.store(comments, std::memory_order_relaxed);
++    if (!comments) LC::g_comment.store(nullptr, std::memory_order_relaxed);
++    LC::g_french = french;
++    static bool tuned = false;
++    if (!tuned) {
++        tuned = true;
++        if (const char* v = std::getenv("LIFEKING_FP_EYE"); v != nullptr && *v) LC::g_fpEyeEnv = static_cast<float>(std::atof(v));
++        if (const char* v = std::getenv("LIFEKING_FP_FORWARD"); v != nullptr && *v) LC::g_fpForwardEnv = static_cast<float>(std::atof(v));
++    }
++}
++
++bool LifeKing_FirstPersonHidesKing() { return LC::g_fpHideKing.load(std::memory_order_relaxed); }
++
++const char* LifeKing_FirstPersonComment(float* alpha) {
++    const char* line = LC::g_comment.load(std::memory_order_relaxed);
++    if (line == nullptr) return nullptr;
++    const auto start = std::chrono::steady_clock::duration(LC::g_commentTicks.load(std::memory_order_relaxed));
++    const float age = std::chrono::duration<float>(std::chrono::steady_clock::now().time_since_epoch() - start).count();
++    if (!(age >= 0.0f) || age > LC::kCommentShow) {
++        LC::g_comment.compare_exchange_strong(line, nullptr, std::memory_order_relaxed);
++        return nullptr;
++    }
++    if (alpha != nullptr) *alpha = std::clamp(std::min(age / 0.25f, (LC::kCommentShow - age) / 0.6f), 0.0f, 1.0f);
++    return line;
++}
++
 +float LifeKing_CameraCullPullBack() { return LC::g_cullPullBack.load(std::memory_order_relaxed); }
 +
 +float LifeKing_CameraWedgeScale() { return LC::g_wedgeScale.load(std::memory_order_relaxed); }
@@ -12643,7 +12944,7 @@ index 0000000..f26fab8
 +    SDL_Window* focus = SDL_GetKeyboardFocus();
 +    const auto since = std::chrono::steady_clock::now().time_since_epoch() -
 +                       std::chrono::steady_clock::duration(LC::g_lastHoldTicks.load(std::memory_order_relaxed));
-+    const bool want = LC::g_mode.load(std::memory_order_relaxed) == 1 && focus != nullptr &&
++    const bool want = LC::ModernWanted() && focus != nullptr &&
 +                      !InputBindings::InputBlocked() && !LifeKing_GameMenuOpen() && since < LC::kKeepMouse;
 +    SDL_Window* window = want ? focus : nullptr;
 +    if (window == LC::g_relativeWindow) return;
@@ -12657,15 +12958,19 @@ index 0000000..f26fab8
 +}
 +
 +void LifeKing_CameraFilterPad(PADStatus* statuses) {
-+    if (LC::g_mode.load(std::memory_order_relaxed) != 1) {
++    if (!LC::ModernWanted()) {
 +        LC::g_injectReset = 0;
 +        return;
 +    }
 +    PADStatus& status = statuses[0];
 +    if (status.err != PAD_ERR_NONE) {
-+        LC::g_stickX = LC::g_stickY = LC::g_zoomIn = LC::g_zoomOut = 0.0f;
++        LC::g_stickX = LC::g_stickY = LC::g_zoomIn = LC::g_zoomOut = LC::g_moveStick = 0.0f;
 +        return;
 +    }
++    // The main stick (and the keyboard's walking keys, merged in before): how hard the player pushes,
++    // for the first person's "walked into a wall" comment.
++    LC::g_moveStick = std::min(std::sqrt(static_cast<float>(status.stickX) * status.stickX +
++                                         static_cast<float>(status.stickY) * status.stickY) / 72.0f, 1.0f);
 +    LC::g_stickX = static_cast<float>(status.substickX) / 127.0f;
 +    LC::g_stickY = static_cast<float>(status.substickY) / 127.0f;
 +    LC::g_zoomOut = static_cast<float>(status.triggerLeft) / 255.0f;
@@ -12685,7 +12990,11 @@ index 0000000..f26fab8
 +            reset = true;
 +        }
 +    }
-+    if (reset && !LC::g_resetHeld && LC::g_holding) LC::g_injectReset = 3;
++    if (reset && !LC::g_resetHeld && LC::g_holding) {
++        // In first person: look level again (the game's reset would turn the camera behind the king).
++        if (LC::g_fpOn.load(std::memory_order_relaxed)) LC::g_fpRecentre = true;
++        else LC::g_injectReset = 3;
++    }
 +    LC::g_resetHeld = reset;
 +
 +    if (LC::g_holding) {
@@ -12743,7 +13052,9 @@ index 0000000..f26fab8
 +        aurora_set_view_matrix_provider(&ProvideCameraViewMatrix);
 +    }
 +    GuestFunctions::BaseTranslation(LC::kUpdateCameras)(ctx);
-+    if (LC::g_mode.load(std::memory_order_relaxed) != 1) {
++    // (First person turned off with the camera setting on Original: Modern keeps the view until the
++    // eyes have moved back out, then lets go to the game's camera.)
++    if (!LC::ModernWanted() && !(LC::g_holding && LC::g_fpBlend > 0.0f)) {
 +        if (LC::g_holding) LC::LogState("original");
 +        LC::LetGo();
 +        LC::g_haveDistance = false;
@@ -12756,10 +13067,10 @@ index 0000000..f26fab8
 +FOREIGN_GAME_WRAPPER(WFCPGD, 80040EB8, LifeKing_UpdateCameras);
 diff --git a/runtime/src/hle/lifeking_camera.h b/runtime/src/hle/lifeking_camera.h
 new file mode 100644
-index 0000000..eb40940
+index 0000000..51f7262
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_camera.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,49 @@
 +#pragma once
 +// My Life as a King (WFCPGD): the camera setting (F10 > Controls "Camera", the game's Options menu,
 +// [camera] mode in Config.toml). See lifeking_camera.cpp.
@@ -12788,6 +13099,21 @@ index 0000000..eb40940
 +// in Config.toml), 1 the default: the Modern camera's mouse look and the Original right-button drag.
 +void LifeKing_HLE_SetMouseSensitivity(float sensitivity);
 +float LifeKing_HLE_MouseSensitivity();
++
++// First person (V, F10 > Controls "First person", [camera] first_person; off by default). In play,
++// in the walking camera only, the view goes to the king's eyes (a smooth move in and out) and the
++// right stick or the mouse looks around (-80 to +70 degrees). It runs on the Modern camera, even when
++// the camera setting is Original; scenes, talks, building views and the top view keep the game's own.
++void LifeKing_HLE_SetFirstPerson(bool on);
++bool LifeKing_HLE_FirstPerson();
++// Its options: look speed (1 the default, times the mouse camera speed), the king's own body seen
++// when looking down (off: the scripts hide his model while the eyes hold the view), the self-aware
++// comments, and their language (French or English).
++void LifeKing_HLE_SetFirstPersonOptions(float sensitivity, bool showBody, bool comments, bool french);
++// The scripts are asked to hide the king's model (menu_mouse.nut, through lifeking_menu_mouse.cpp).
++bool LifeKing_FirstPersonHidesKing();
++// The king's comment to show now (overlay thread), with its opacity 0..1; nullptr when none.
++const char* LifeKing_FirstPersonComment(float* alpha);
 +
 +// While Modern holds the view: how much wider the game's own object culling wedge must be (1 when it
 +// does not), so that what is beside the king stays drawn under a camera looking down from far.
@@ -12966,10 +13292,10 @@ index 0000000..7e53e5f
 +} // namespace lifeking_discord
 diff --git a/runtime/src/hle/lifeking_menu_mouse.cpp b/runtime/src/hle/lifeking_menu_mouse.cpp
 new file mode 100644
-index 0000000..b45f703
+index 0000000..d8580a5
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_menu_mouse.cpp
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,493 @@
 +// My Life as a King (WFCPGD): the mouse in the game's own menus (Liara: hover an option to select it,
 +// click to confirm it, the wheel to go up and down a list).
 +//
@@ -12986,7 +13312,9 @@ index 0000000..b45f703
 +// 0x800987B4: r3 the manager, r4 the object id, f1 back):
 +//   getObjectTransX(-2)                 the mouse this frame: bit 0 moved, bit 1 left button pressed,
 +//                                       bit 2 over the picture, bits 3-8 wheel notches up, 9-14 down,
-+//                                       bit 15 the player asked for the Options (Esc, View / Create)
++//                                       bit 15 the player asked for the Options (Esc, View / Create),
++//                                       bit 16 first person asks to hide the king's model
++//                                       (menu_mouse.nut lkSelfBody, lifeking_camera.cpp)
 +//   getObjectTransX/Y(-3)               the mouse's move since the last ask, in the picture's
 +//                                       half widths / heights (y down)
 +//   getObjectTransX/Y(-4 - 2 * id)      the mouse in the space of object id's pane
@@ -13170,6 +13498,7 @@ index 0000000..b45f703
 +    state |= up << 3;
 +    state |= down << 9;
 +    if (g_optionsRequest.exchange(false, std::memory_order_relaxed)) state |= 1u << 15;
++    if (LifeKing_FirstPersonHidesKing()) state |= 1u << 16;
 +    if (!g_loggedQuery) {
 +        g_loggedQuery = true;
 +        RT_LOGF("lifeking", "menu mouse: the menu scripts ask for the mouse (pointer %s)\n",
@@ -17537,7 +17866,7 @@ index 0000000..5467b9c
 +} // namespace LifeKingProfiler
 +#endif
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 56bec9f..9b04e76 100644
+index 56bec9f..f99002b 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -17698,7 +18027,7 @@ index 56bec9f..9b04e76 100644
          const bool forceAspect = RuntimeConfigFile::ForceAspectEnabled();
          auroraConfig.windowWidth = configWidescreen ? 854 : 640;
          auroraConfig.windowHeight = 480;
-@@ -1413,14 +1501,16 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1413,14 +1501,17 @@ int RuntimeMain(int argc, char** argv) {
          auroraConfig.allowJoystickBackgroundEvents = !g_headless;
          auroraConfig.startHidden = g_headless;
          auroraConfig.disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
@@ -17717,12 +18046,13 @@ index 56bec9f..9b04e76 100644
 +                                                RuntimeConfigFile::TextureReplacements(false);
 +        auroraConfig.allowTextureDumps = false;
          auroraConfig.vsync = RuntimeConfigFile::Vsync();
++        aurora_enable_vrr(RuntimeConfigFile::VideoFlag("vrr", false));
 +        // MSAA is fixed for the whole run: the frame buffer and every pipeline are made with it.
 +        auroraConfig.msaa = RuntimeConfigFile::Msaa();
          auroraConfig.desiredBackend = BACKEND_AUTO;
          const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
          ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
-@@ -1457,7 +1547,19 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1457,7 +1548,19 @@ int RuntimeMain(int argc, char** argv) {
              return "unknown";
          };
  
@@ -17743,7 +18073,7 @@ index 56bec9f..9b04e76 100644
          for (const auto& entry : kGraphicsBackends) {
              if (backend == entry.configName) {
                  auroraConfig.desiredBackend = entry.backend;
-@@ -1470,6 +1572,7 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1470,6 +1573,7 @@ int RuntimeMain(int argc, char** argv) {
          // aurora_initialize does.
          Wiimote::ConfigureSdlHints(RuntimeConfigFile::WiiRemotesEnabled());
  
@@ -17751,7 +18081,7 @@ index 56bec9f..9b04e76 100644
          const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
          if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
              throw std::runtime_error(auroraInfo.initializationError != nullptr
-@@ -1490,6 +1593,7 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1490,6 +1594,7 @@ int RuntimeMain(int argc, char** argv) {
          UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
                                        auroraInfo.windowSize.native_fb_height);
          settings_overlay::InitializeRuntimeSettings();
@@ -17759,7 +18089,7 @@ index 56bec9f..9b04e76 100644
          if (!g_headless) {
              SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
                                           RuntimeConfigFile::SteamInputAppId());
-@@ -1587,4 +1691,14 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1587,4 +1692,14 @@ int RuntimeMain(int argc, char** argv) {
  int main(int argc, char** argv) {
      return RuntimeMain(argc, argv);
  }
@@ -18195,7 +18525,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..141ac4f 100644
+index 6c2083a..9692c3c 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,13 @@
@@ -18277,7 +18607,7 @@ index 6c2083a..141ac4f 100644
  
  const char* GraphicsApiDisplayName() {
      switch (aurora_get_backend()) {
-@@ -75,11 +101,359 @@ const char* GraphicsApiDisplayName() {
+@@ -75,11 +101,368 @@ const char* GraphicsApiDisplayName() {
  }
  
  bool g_topBarVisible = false;
@@ -18630,6 +18960,15 @@ index 6c2083a..141ac4f 100644
 +int g_cameraMode = RuntimeConfigFile::CameraMode("original") == "modern" ? 1 : 0;
 +// Its mouse speed, in percent (RuntimeConfigFile::MouseSensitivity).
 +int g_mouseSensitivityPercent = static_cast<int>(std::lround(RuntimeConfigFile::MouseSensitivity(1.0f) * 100.0f));
++// Its first person (V; lifeking_camera.cpp): on/off, look speed in percent, own body, comments.
++bool g_firstPerson = RuntimeConfigFile::FirstPerson();
++int g_firstPersonSpeedPercent = static_cast<int>(std::lround(RuntimeConfigFile::FirstPersonSensitivity() * 100.0f));
++bool g_firstPersonBody = RuntimeConfigFile::FirstPersonBody();
++bool g_firstPersonComments = RuntimeConfigFile::FirstPersonComments();
++void ApplyFirstPersonOptions() {
++    LifeKing_HLE_SetFirstPersonOptions(static_cast<float>(g_firstPersonSpeedPercent) / 100.0f, g_firstPersonBody,
++                                       g_firstPersonComments, RuntimeConfigFile::Language() == "french");
++}
  int g_controllerPort = 0;
  float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(1.0f);
 +// Field of view, in percent of the game's own (RuntimeConfigFile::FieldOfView).
@@ -18637,23 +18976,31 @@ index 6c2083a..141ac4f 100644
  int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
  int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
  int g_soundEffectsVolumePercent =
-@@ -92,10 +466,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+@@ -90,16 +473,9 @@ bool g_audioMuted = RuntimeConfigFile::AudioMuted(false);
+ int32_t g_muteHotkey = RuntimeConfigFile::MuteHotkey(SDL_SCANCODE_BACKSLASH);
+ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
  bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
- int g_frameInterpolationMode = [] {
-     switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
+-int g_frameInterpolationMode = [] {
+-    switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
 -    case 120:
-+    case 60:
-         return 1;
+-        return 1;
 -    case 180:
-+    case 120:
-         return 2;
-+    case 180:
-+        return 3;
-     default:
-         return 0;
-     }
-@@ -114,8 +490,801 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+-        return 2;
+-    default:
+-        return 0;
+-    }
+-}();
++// Frame interpolation was replaced by DLSS Frame Generation (Liara): always off; an old
++// frame_interpolation_fps in the config is set back to 0 at startup.
++int g_frameInterpolationMode = 0;
+ int g_displayMode = [] {
+     const std::string mode = RuntimeConfigFile::DisplayMode("windowed");
+     if (mode == "borderless") {
+@@ -112,10 +488,859 @@ int g_displayMode = [] {
+ }();
+ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
++bool g_vrr = RuntimeConfigFile::VideoFlag("vrr", false);
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
 +bool g_maxDetail = RuntimeConfigFile::MaxDetail(true);
@@ -18981,7 +19328,20 @@ index 6c2083a..141ac4f 100644
 +    int upscaler = 0;         // upscaler: 0 the game's, 1 AMD FSR 1, 2 DLSS, 3 FSR 3.1, 4 FSR 4, 5 XeSS
 +    int fsrSharpness = 50;    // fsr_sharpness (percent)
 +    int dlssPreset = 0;       // dlss_preset: 0 default, 11 K, 12 L, 13 M
++    int upscalerMode = 2;     // upscaler_mode: 0 native AA (DLAA), 1 ultra quality, 2 quality, 3 balanced,
++                              // 4 performance, 5 ultra performance; sets the render size (AI upscalers)
++    int frameGeneration = 0;  // frame_generation: 0 off, 1 2x, 2 3x, 3 4x, 4 match the screen, 5 dynamic, 6 5x, 7 6x
 +};
++
++// Output size / render size of each upscaler mode (the DLSS, FSR and XeSS ratios).
++constexpr std::array<float, 6> kUpscalerModeRatios{1.0f, 1.3f, 1.5f, 1.7f, 2.0f, 3.0f};
++constexpr std::array<const char*, 6> kUpscalerModeNames{
++    "Native AA (DLAA)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (58%)", "Performance (50%)",
++    "Ultra Performance (33%)"};
++// Lines of the game's shown picture at 1x (its EFB has 528, the display copy 448).
++constexpr uint32_t kPictureLines = 448;
++
++bool AiUpscalerOn(int upscaler) { return upscaler >= 2; }
 +
 +int VideoPercent(const char* key, int fallback, int low, int high) {
 +    return static_cast<int>(std::lround(RuntimeConfigFile::VideoNumber(key, static_cast<float>(fallback),
@@ -19029,6 +19389,8 @@ index 6c2083a..141ac4f 100644
 +    v.sunRaysLength = VideoPercent("sun_rays_length", 50, 0, 100);
 +    v.upscaler = VideoPercent("upscaler", 0, 0, 5);
 +    v.dlssPreset = VideoPercent("dlss_preset", 0, 0, 15);
++    v.upscalerMode = VideoPercent("upscaler_mode", 2, 0, 5);
++    v.frameGeneration = VideoPercent("frame_generation", 0, 0, 7);
 +    v.fsrSharpness = VideoPercent("fsr_sharpness", 50, 0, 100);
 +    return v;
 +}
@@ -19073,12 +19435,23 @@ index 6c2083a..141ac4f 100644
 +        .upscaler = g_post.upscaler,
 +        .fsrSharpness = static_cast<float>(g_post.fsrSharpness) / 100.0f,
 +        .dlssPreset = g_post.dlssPreset,
++        .frameGeneration = g_post.frameGeneration,
 +    };
 +    if (!g_post.gradeLut.empty()) {
 +        const std::string path = RuntimeConfigFile::PathToUtf8(LutFolder() / std::filesystem::u8path(g_post.gradeLut));
 +        std::snprintf(settings.gradeLutPath, sizeof(settings.gradeLutPath), "%s", path.c_str());
 +    }
 +    aurora_set_post_settings(&settings);
++    // DLSS, FSR 3.1, FSR 4 and XeSS: the render size follows the output and the mode, like
++    // modern games (Liara). Display > Resolution is then not used.
++    static float appliedRatio = -1.0f;
++    const float ratio =
++        AiUpscalerOn(g_post.upscaler) ? kUpscalerModeRatios[static_cast<size_t>(g_post.upscalerMode)] : 0.0f;
++    if (ratio != appliedRatio) {
++        GX_SYNC_INLINE();
++        appliedRatio = ratio;
++        VISetUpscalerRenderRatio(ratio, kPictureLines);
++    }
 +}
 +
 +// A slider saved to [video] <key> when it is let go; the effect follows it live.
@@ -19261,6 +19634,14 @@ index 6c2083a..141ac4f 100644
 +    EffectSlider("FSR sharpening (RCAS)", "fsr_sharpness", g_post.fsrSharpness, 0, 100,
 +                 g_post.fsrSharpness == 0 ? "Off" : "%d%%");
 +    ImGui::EndDisabled();
++    ImGui::BeginDisabled(!AiUpscalerOn(g_post.upscaler));
++    if (ImGui::Combo("Mode##upscaler", &g_post.upscalerMode, kUpscalerModeNames.data(),
++                     static_cast<int>(kUpscalerModeNames.size()))) {
++        ApplyPost();
++        RuntimeConfigFile::SetVideoNumber("upscaler_mode", static_cast<float>(g_post.upscalerMode));
++    }
++    ImGui::TextDisabled("The game is drawn at this part of the window size, then upscaled. DLSS has no\nUltra Quality: it uses Quality for it.");
++    ImGui::EndDisabled();
 +    ImGui::BeginDisabled(g_post.upscaler != 2);
 +    {
 +        static constexpr int kPresets[] = {0, 11, 12, 13};
@@ -19276,14 +19657,35 @@ index 6c2083a..141ac4f 100644
 +            RuntimeConfigFile::SetVideoNumber("dlss_preset", static_cast<float>(g_post.dlssPreset));
 +        }
 +    }
++    {
++        // Shown in this order; the config keeps its old numbers (5x and 6x came later).
++        static constexpr const char* kFrameGenerationNames[] = {"Off", "2x", "3x", "4x", "5x", "6x",
++                                                                "Match the screen", "Dynamic"};
++        static constexpr int kFrameGenerationValues[] = {0, 1, 2, 3, 6, 7, 4, 5};
++        int shown = 0;
++        for (int i = 0; i < 8; ++i) {
++            if (kFrameGenerationValues[i] == g_post.frameGeneration) shown = i;
++        }
++        if (ImGui::Combo("Frame generation", &shown, kFrameGenerationNames, 8)) {
++            g_post.frameGeneration = kFrameGenerationValues[shown];
++            ApplyPost();
++            RuntimeConfigFile::SetVideoNumber("frame_generation", static_cast<float>(g_post.frameGeneration));
++        }
++        ImGui::TextDisabled("DLSS Frame Generation: DLSS makes more frames between two game frames. Needs\n"
++                            "an RTX 40 or 50 GPU (3x to 6x: RTX 50) and Direct3D 12. Off in menus.\n"
++                            "Match the screen: game FPS x N = the refresh rate (60 FPS on 240 Hz: 4x).\n"
++                            "Dynamic: DLSS picks N (NVIDIA dynamic multi frame generation); it can lower\n"
++                            "the game's FPS (and its speed).\n"
++                            "FG needs GPU time: if the game drops below its FPS, use a lower DLSS mode.");
++    }
 +    ImGui::EndDisabled();
 +    if (g_post.upscaler >= 2) {
-+        char status[256] = {};
++        char status[512] = {};
 +        aurora_get_ai_upscaler_status(status, sizeof(status));
 +        ImGui::Text("Now: %s", status);
 +    }
-+    ImGui::TextDisabled("Only when Display > Resolution is lower than the window (for example Native 1x\nor 2x on a 4K screen). FSR 1: fast, sharper than the plain scaler.");
-+    ImGui::TextDisabled("DLSS, FSR 3.1, FSR 4 and XeSS use several frames: Direct3D 12 only (Display >\nGraphics API), not with frame interpolation. Their DLLs go in the upscalers folder\nnext to KingLife.exe (see the README). DLSS needs an NVIDIA RTX GPU, FSR 4 a\nRadeon RX 9000.");
++    ImGui::TextDisabled("FSR 1: only when Display > Resolution is lower than the window (for example\nNative 1x or 2x on a 4K screen). Fast, sharper than the plain scaler.");
++    ImGui::TextDisabled("DLSS, FSR 3.1, FSR 4 and XeSS use several frames: Direct3D 12 only (Display >\nGraphics API). Their DLLs go in the upscalers folder\nnext to KingLife.exe (see the README). DLSS needs an NVIDIA RTX GPU, FSR 4 a\nRadeon RX 9000.");
 +}
 +
 +void DrawAmbientOcclusionSettings() {
@@ -19455,7 +19857,7 @@ index 6c2083a..141ac4f 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +1346,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +1402,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -19473,7 +19875,7 @@ index 6c2083a..141ac4f 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -367,7 +1538,7 @@ void DrawWiiRemoteSetup() {
+@@ -367,7 +1594,7 @@ void DrawWiiRemoteSetup() {
          ImGui::SetTooltip("While no Wii Remote is connected, keep searching for one in pairing mode.\n"
                            "Searching can briefly disturb Bluetooth headphones.");
      }
@@ -19482,7 +19884,7 @@ index 6c2083a..141ac4f 100644
      int sensorBar = g_wiiSensorBarAbove ? 1 : 0;
      if (ImGui::Combo("Sensor bar", &sensorBar, "Below TV\0Above TV\0")) {
          g_wiiSensorBarAbove = sensorBar == 1;
-@@ -376,7 +1547,7 @@ void DrawWiiRemoteSetup() {
+@@ -376,7 +1603,7 @@ void DrawWiiRemoteSetup() {
      if (ImGui::IsItemHovered()) {
          ImGui::SetTooltip("Takes effect the next time the game starts.");
      }
@@ -19491,7 +19893,7 @@ index 6c2083a..141ac4f 100644
      if (ImGui::SliderInt("Pointer sensitivity", &g_wiiIrSensitivity, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
          RuntimeConfigFile::SetWiiIrSensitivity(g_wiiIrSensitivity);
      }
-@@ -435,7 +1606,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +1662,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -19512,7 +19914,7 @@ index 6c2083a..141ac4f 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +1650,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +1706,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -19521,7 +19923,7 @@ index 6c2083a..141ac4f 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +1663,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +1719,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -19540,7 +19942,7 @@ index 6c2083a..141ac4f 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +1721,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +1777,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -19552,7 +19954,7 @@ index 6c2083a..141ac4f 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +1736,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +1792,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -19564,7 +19966,7 @@ index 6c2083a..141ac4f 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +1748,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +1804,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -19576,7 +19978,7 @@ index 6c2083a..141ac4f 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -579,24 +1775,33 @@ void DrawRebindPrompt() {
+@@ -579,24 +1831,33 @@ void DrawRebindPrompt() {
  void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t target,
                      float width = 220.0f) {
      const std::string caption = std::string(KeyBindingName(scancode)) + "##binding";
@@ -19617,7 +20019,7 @@ index 6c2083a..141ac4f 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +1830,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +1886,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -19636,7 +20038,7 @@ index 6c2083a..141ac4f 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -663,7 +1873,7 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
+@@ -663,7 +1929,7 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
  }
  
  void DrawExpressionSettings() {
@@ -19645,7 +20047,7 @@ index 6c2083a..141ac4f 100644
      ImGui::TextDisabled(
          "Optional. An expression overrides nothing: its result is combined with the "
          "button mapping above. Operators ! & | ^ and functions if, min, max, clamp, "
-@@ -709,7 +1919,7 @@ void DrawExpressionSettings() {
+@@ -709,7 +1975,7 @@ void DrawExpressionSettings() {
      for (size_t i = 0; i < InputBindings::kControls.size(); ++i) {
          ImGui::PushID(static_cast<int>(i) + 2000);
          std::string& text = buffers[i];
@@ -19654,7 +20056,7 @@ index 6c2083a..141ac4f 100644
          if (ImGui::InputText(InputBindings::kControls[i].label, text.data(), text.capacity() + 1,
                               ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
                               ExpressionResizeCallback, &text)) {
-@@ -727,6 +1937,70 @@ void DrawExpressionSettings() {
+@@ -727,6 +1993,123 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -19720,12 +20122,65 @@ index 6c2083a..141ac4f 100644
 +        RuntimeConfigFile::SetMouseSensitivity(sensitivity);
 +    }
 +    ImGui::TextDisabled("How fast the mouse turns the camera (Modern, or the right-button drag in Original).");
++
++    if (ImGui::Checkbox("First person (V)", &g_firstPerson)) {
++        LifeKing_HLE_SetFirstPerson(g_firstPerson);
++        RuntimeConfigFile::SetFirstPerson(g_firstPerson);
++    }
++    ImGui::TextDisabled("In play, see through the king's eyes: mouse or right stick to look around, R3 or middle\n"
++                        "click to look level again. Talks, scenes, building views and the top view keep the game's camera.");
++    ImGui::Indent();
++    ImGui::SetNextItemWidth(Px(220.0f));
++    if (ImGui::SliderInt("Look speed##fp", &g_firstPersonSpeedPercent, 10, 500, "%d%%")) {
++        ApplyFirstPersonOptions();
++        RuntimeConfigFile::SetFirstPersonSensitivity(static_cast<float>(g_firstPersonSpeedPercent) / 100.0f);
++    }
++    if (ImGui::Checkbox("Show own body##fp", &g_firstPersonBody)) {
++        ApplyFirstPersonOptions();
++        RuntimeConfigFile::SetFirstPersonBody(g_firstPersonBody);
++    }
++    ImGui::SameLine();
++    ImGui::TextDisabled("(look down to see your feet)");
++    if (ImGui::Checkbox("Self-aware comments##fp", &g_firstPersonComments)) {
++        ApplyFirstPersonOptions();
++        RuntimeConfigFile::SetFirstPersonComments(g_firstPersonComments);
++    }
++    ImGui::SameLine();
++    ImGui::TextDisabled("(the king says a word now and then)");
++    ImGui::Unindent();
++}
++
++// The king's self-aware comment in first person (lifeking_camera.cpp): a short line low in the
++// middle of the picture, fading in and out.
++void DrawFirstPersonComment() {
++    float alpha = 0.0f;
++    const char* line = LifeKing_FirstPersonComment(&alpha);
++    if (line == nullptr || alpha <= 0.0f) {
++        return;
++    }
++    const ImGuiIO& io = ImGui::GetIO();
++    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.80f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++    ImGui::SetNextWindowBgAlpha(0.6f * alpha);
++    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
++                                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs |
++                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
++                                         ImGuiWindowFlags_NoSavedSettings;
++    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(14.0f), Px(8.0f)));
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Px(8.0f));
++    if (ImGui::Begin("King comment", nullptr, kFlags)) {
++        ImGui::SetWindowFontScale(1.25f);
++        ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.6f, 1.0f), "\"%s\"", line);
++        ImGui::SetWindowFontScale(1.0f);
++    }
++    ImGui::End();
++    ImGui::PopStyleVar(3);
 +}
 +
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -782,7 +2056,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+@@ -782,7 +2165,7 @@ void DrawMotionTrickSettings(uint32_t port) {
  
      ImGui::Indent();
      int sensitivity = MotionTrick::Sensitivity();
@@ -19734,7 +20189,7 @@ index 6c2083a..141ac4f 100644
      if (ImGui::SliderInt("Sensitivity##motion", &sensitivity, MotionTrick::kMinSensitivity,
                           MotionTrick::kMaxSensitivity, "%d", ImGuiSliderFlags_AlwaysClamp)) {
          MotionTrick::SetSensitivity(sensitivity);
-@@ -793,7 +2067,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+@@ -793,7 +2176,7 @@ void DrawMotionTrickSettings(uint32_t port) {
  
      constexpr float kMeterScale = 1.5f;
      const ImVec2 meterPos = ImGui::GetCursorScreenPos();
@@ -19743,7 +20198,7 @@ index 6c2083a..141ac4f 100644
      ImGui::ProgressBar(std::min(status.intensity / kMeterScale, 1.0f), meterSize, "");
      const float thresholdX = meterPos.x + meterSize.x / kMeterScale;
      ImGui::GetWindowDrawList()->AddLine(ImVec2(thresholdX, meterPos.y), ImVec2(thresholdX, meterPos.y + meterSize.y),
-@@ -984,7 +2258,7 @@ void DrawPlayerRow(uint32_t port) {
+@@ -984,7 +2367,7 @@ void DrawPlayerRow(uint32_t port) {
      if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(port))) {
          g_controllerPort = static_cast<int>(port);
      }
@@ -19752,7 +20207,7 @@ index 6c2083a..141ac4f 100644
      ImGui::SetNextItemWidth(-FLT_MIN);
      if (ImGui::BeginCombo("##device", preview.c_str())) {
          g_controllerPort = static_cast<int>(port);
-@@ -1020,7 +2294,7 @@ void DrawPlayerRow(uint32_t port) {
+@@ -1020,7 +2403,7 @@ void DrawPlayerRow(uint32_t port) {
  }
  
  void DrawControllerSettings() {
@@ -19761,7 +20216,7 @@ index 6c2083a..141ac4f 100644
      for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
          DrawPlayerRow(port);
      }
-@@ -1064,32 +2338,37 @@ void DrawControllerSettings() {
+@@ -1064,32 +2447,37 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -19804,7 +20259,7 @@ index 6c2083a..141ac4f 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1101,7 +2380,7 @@ void DrawAudioSettings() {
+@@ -1101,7 +2489,7 @@ void DrawAudioSettings() {
      }
      ImGui::SameLine();
      DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
@@ -19813,7 +20268,7 @@ index 6c2083a..141ac4f 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
          // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
-@@ -1114,6 +2393,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +2502,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -19823,7 +20278,7 @@ index 6c2083a..141ac4f 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +2426,280 @@ void DrawAudioSettings() {
+@@ -1144,24 +2535,290 @@ void DrawAudioSettings() {
      }
  }
  
@@ -19865,10 +20320,7 @@ index 6c2083a..141ac4f 100644
 +            if (saved == kChoices[i].configName) {
 +                return static_cast<int>(i);
 +            }
-         }
--        if (ImGui::Selectable("4:3", !g_widescreen)) {
--            g_widescreen = false;
--            RuntimeConfigFile::SetWidescreen(false);
++        }
 +        return 0;
 +    };
 +    static const int atLaunch = savedChoice();
@@ -19931,7 +20383,10 @@ index 6c2083a..141ac4f 100644
 +            if (saved == kChoices[i].configName) {
 +                return static_cast<int>(i);
 +            }
-+        }
+         }
+-        if (ImGui::Selectable("4:3", !g_widescreen)) {
+-            g_widescreen = false;
+-            RuntimeConfigFile::SetWidescreen(false);
 +        return 0;
 +    }();
 +    static const int atLaunch = selected;
@@ -19953,12 +20408,9 @@ index 6c2083a..141ac4f 100644
 +            if (isSelected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-         }
-         ImGui::EndCombo();
-     }
--    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
--        SetMkwForceAspect(g_forceAspect);
--        RuntimeConfigFile::SetForceAspect(g_forceAspect);
++        }
++        ImGui::EndCombo();
++    }
 +    if (selected != atLaunch) {
 +        ImGui::TextDisabled("Saved. Restart the game to apply it.");
 +    } else if (IsLifeKingGame() && LIFEKING_LANGUAGE_LOCKED) {
@@ -20056,6 +20508,16 @@ index 6c2083a..141ac4f 100644
 +        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
 +    });
 +    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
++    if (AiUpscalerOn(g_post.upscaler)) {
++        // The upscaler mode sets the render size (Effects > Upscaling).
++        ImGui::BeginDisabled();
++        if (ImGui::BeginCombo("Resolution", kUpscalerModeNames[static_cast<size_t>(g_post.upscalerMode)])) {
++            ImGui::EndCombo();
++        }
++        ImGui::EndDisabled();
++        ImGui::TextDisabled("Set by the upscaler mode (Effects > Upscaling).");
++        return;
++    }
 +    if (ImGui::BeginCombo("Resolution", resolutionLabel)) {
 +        for (const auto& resolution : kResolutions) {
 +            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
@@ -20069,9 +20531,12 @@ index 6c2083a..141ac4f 100644
 +            if (selected) {
 +                ImGui::SetItemDefaultFocus();
 +            }
-+        }
-+        ImGui::EndCombo();
-+    }
+         }
+         ImGui::EndCombo();
+     }
+-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+-        SetMkwForceAspect(g_forceAspect);
+-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
 +}
 +
 +// F10 > Display.
@@ -20117,7 +20582,7 @@ index 6c2083a..141ac4f 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +2710,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +2829,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -20127,7 +20592,7 @@ index 6c2083a..141ac4f 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +2724,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +2843,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -20140,12 +20605,25 @@ index 6c2083a..141ac4f 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +2748,48 @@ void DrawGraphicsSettings() {
+@@ -1203,41 +2865,43 @@ void DrawGraphicsSettings() {
+     if (g_displayMode == AURORA_DISPLAY_MODE_EXCLUSIVE) {
+         ImGui::TextDisabled(
              "Requests the closest native-resolution display mode to the output frame "
-             "rate (60 Hz, or the frame interpolation target).");
+-            "rate (60 Hz, or the frame interpolation target).");
++            "rate (60 Hz).");
      }
 -    constexpr std::array<const char*, 3> kFrameInterpolationModes{
 -        "Off", "120 FPS", "180 FPS",
+-    };
+-    const char* currentFrameInterpolationMode =
+-        kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)];
+-    bool frameInterpolationModeChanged = false;
+-    if (ImGui::BeginCombo("Race frame interpolation (experimental)", currentFrameInterpolationMode)) {
+-        for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
+-            const bool selected = g_frameInterpolationMode == mode;
+-            if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
+-                g_frameInterpolationMode = mode;
+-                frameInterpolationModeChanged = true;
 +    // LifeKing: the game's own frame rate (lifeking_natives.cpp), saved as [video] game_fps. The game
 +    // reads it when it starts, so a new rate applies after a restart.
 +    {
@@ -20156,7 +20634,9 @@ index 6c2083a..141ac4f 100644
 +                std::snprintf(label, sizeof(label), "Auto (screen)");
 +            } else {
 +                std::snprintf(label, sizeof(label), fps == 30 ? "%d FPS (original)" : "%d FPS", fps);
-+            }
+             }
+-            if (selected) {
+-                ImGui::SetItemDefaultFocus();
 +            return std::string(label);
 +        };
 +        if (ImGui::BeginCombo("Frame rate (restart required)", fpsLabel(chosenFps).c_str())) {
@@ -20173,40 +20653,68 @@ index 6c2083a..141ac4f 100644
 +                if (selected) {
 +                    ImGui::SetItemDefaultFocus();
 +                }
-+            }
+             }
 +            ImGui::EndCombo();
-+        }
+         }
+-        ImGui::EndCombo();
+-    }
+-    if (frameInterpolationModeChanged) {
+-        GX_SYNC_INLINE();
+-        const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
+-        aurora_set_frame_interpolation_fps(targetFps);
+-        RuntimeConfigFile::SetFrameInterpolationFps(targetFps);
+-        LimitResolutionForFrameRate();
+-        if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_EXCLUSIVE) {
+-            // Re-apply exclusive mode so the display refresh tracks the new target.
+-            aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
+-        }
 +        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(380.0f));
 +        ImGui::TextDisabled("The game keeps its speed at every rate. Running now at %d FPS. With VSync on, "
 +                            "choose at most your screen's refresh rate.", LifeKing_GameFps());
 +        ImGui::PopTextWrapPos();
-+    }
-+    constexpr std::array<const char*, 4> kFrameInterpolationModes{
-+        "Off", "60 FPS", "120 FPS", "180 FPS",
-     };
-     const char* currentFrameInterpolationMode =
-         kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)];
-     bool frameInterpolationModeChanged = false;
--    if (ImGui::BeginCombo("Race frame interpolation (experimental)", currentFrameInterpolationMode)) {
-+    if (ImGui::BeginCombo("Frame interpolation (experimental)", currentFrameInterpolationMode)) {
-         for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
-             const bool selected = g_frameInterpolationMode == mode;
-             if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1235,7 +2813,7 @@ void DrawGraphicsSettings() {
-             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
-         }
      }
 -    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(380.0f));
-     ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
-     ImGui::PopTextWrapPos();
+-    ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
+-    ImGui::PopTextWrapPos();
  #if defined(__APPLE__)
-@@ -1285,8 +2863,183 @@ void DrawGraphicsSettings() {
-     if (ImGui::Checkbox("Show FPS", &g_showFps)) {
-         RuntimeConfigFile::SetShowFps(g_showFps);
-     }
--    ImGui::Separator();
--    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
+     const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
+     ImGui::BeginDisabled(!metalFxSupported);
+@@ -1265,28 +2929,214 @@ void DrawGraphicsSettings() {
+         } else {
+             ImGui::TextDisabled("MetalFX spatial upscaling is unavailable on this device.");
+         }
+-        break;
++        break;
++    }
++#endif
++    if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
++        GX_SYNC_INLINE();
++        aurora_set_disable_copy_filter(g_disableCopyFilter);
++        RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
++    }
++    if (ImGui::Checkbox("Skip draws while shaders compile", &g_skipUnreadyPipelines)) {
++        GX_SYNC_INLINE();
++        aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
++        RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
++    }
++    if (ImGui::Checkbox("VSync", &g_vsync)) {
++        aurora_enable_vsync(g_vsync);
++        RuntimeConfigFile::SetVsync(g_vsync);
++    }
++    if (ImGui::Checkbox("VRR (G-SYNC / FreeSync)", &g_vrr)) {
++        aurora_enable_vrr(g_vrr);
++        RuntimeConfigFile::SetVideoFlag("vrr", g_vrr);
++    }
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(380.0f));
++    ImGui::TextDisabled("VRR: the game never waits for the screen; a VRR screen shows each frame when it is\n"
++                        "ready, so 60 FPS on a 240 Hz screen is smooth and has low latency. Needs a G-SYNC or\n"
++                        "FreeSync screen and VRR on in the GPU driver (NVIDIA: G-SYNC for windowed and full\n"
++                        "screen mode). Keep the frame rate below the refresh rate, or it tears at the top.\n"
++                        "Direct3D 12 or Vulkan. With DLSS Frame Generation, VSync on + VRR is what NVIDIA advises.");
++    ImGui::PopTextWrapPos();
++    if (ImGui::Checkbox("Show FPS", &g_showFps)) {
++        RuntimeConfigFile::SetShowFps(g_showFps);
++    }
 +}
 +
 +// F10 > Textures: texture packs, dumps and normal maps.
@@ -20308,7 +20816,7 @@ index 6c2083a..141ac4f 100644
 +            }
 +        }
 +        ImGui::TextDisabled("Shadows under the characters: a higher resolution gives finer edges, soft shadows blur them.");
-+    }
+     }
 +}
 +
 +std::filesystem::path ScreenshotFolder() {
@@ -20322,13 +20830,21 @@ index 6c2083a..141ac4f 100644
 +    localtime_s(&local, &now);
 +#else
 +    localtime_r(&now, &local);
-+#endif
+ #endif
+-    if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
+-        GX_SYNC_INLINE();
+-        aurora_set_disable_copy_filter(g_disableCopyFilter);
+-        RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
 +    char name[64];
 +    std::strftime(name, sizeof(name), "KingLife_%Y-%m-%d_%H-%M-%S", &local);
 +    std::filesystem::path path = ScreenshotFolder() / (std::string(name) + ".png");
 +    for (int i = 2; std::filesystem::exists(path) && i < 100; ++i) {
 +        path = ScreenshotFolder() / (std::string(name) + "_" + std::to_string(i) + ".png");
-+    }
+     }
+-    if (ImGui::Checkbox("Skip draws while shaders compile", &g_skipUnreadyPipelines)) {
+-        GX_SYNC_INLINE();
+-        aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
+-        RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
 +    aurora_request_screenshot(RuntimeConfigFile::PathToUtf8(path).c_str());
 +}
 +
@@ -20347,13 +20863,18 @@ index 6c2083a..141ac4f 100644
 +        } else {
 +            ShowHotkeyNotice("Photo saved: " + RuntimeConfigFile::PathToUtf8(std::filesystem::u8path(path).filename()));
 +        }
-+    }
+     }
+-    if (ImGui::Checkbox("VSync", &g_vsync)) {
+-        aurora_enable_vsync(g_vsync);
+-        RuntimeConfigFile::SetVsync(g_vsync);
 +}
 +
 +void DrawPhotoPanel() {
 +    if (!g_photoMode || g_topBarVisible) {
 +        return;
-+    }
+     }
+-    if (ImGui::Checkbox("Show FPS", &g_showFps)) {
+-        RuntimeConfigFile::SetShowFps(g_showFps);
 +    const ImGuiIO& io = ImGui::GetIO();
 +    ImGui::SetNextWindowPos(ImVec2(Px(10.0f), io.DisplaySize.y - Px(10.0f)), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
 +    ImGui::SetNextWindowBgAlpha(0.55f);
@@ -20382,12 +20903,14 @@ index 6c2083a..141ac4f 100644
 +        }
 +        ImGui::TextDisabled("The game is not paused; its controls are. Effects: F10 > Effects.");
 +        ImGui::TextDisabled("This panel is not in the photo.");
-+    }
+     }
+-    ImGui::Separator();
+-    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
 +    ImGui::End();
  }
  
  void DrawFpsOverlay() {
-@@ -1297,13 +3050,14 @@ void DrawFpsOverlay() {
+@@ -1297,13 +3147,14 @@ void DrawFpsOverlay() {
      const bool interpolationInactive = targetFps > 60 && !aurora_display_shows_interpolation();
      const bool unevenPacing =
          !g_vsync && !interpolationInactive && refreshRate > 0.0 && targetFps > refreshRate + 1.0;
@@ -20405,7 +20928,7 @@ index 6c2083a..141ac4f 100644
      ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
      ImGui::SetNextWindowBgAlpha(0.55f);
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
-@@ -1329,6 +3083,9 @@ void DrawFpsOverlay() {
+@@ -1329,6 +3180,9 @@ void DrawFpsOverlay() {
                                     presentTiming.effectiveFramesPerSecond);
              }
          }
@@ -20415,7 +20938,7 @@ index 6c2083a..141ac4f 100644
          if (interpolationInactive) {
              ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
                                 "%u FPS interpolation has no effect on a %.0f Hz display.", targetFps,
-@@ -1350,11 +3107,11 @@ void DrawShaderCompilationStatus() {
+@@ -1350,11 +3204,11 @@ void DrawShaderCompilationStatus() {
          return;
      }
  
@@ -20430,7 +20953,7 @@ index 6c2083a..141ac4f 100644
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
                                          ImGuiWindowFlags_NoDecoration |
                                          ImGuiWindowFlags_NoFocusOnAppearing |
-@@ -1390,7 +3147,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +3244,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -20439,7 +20962,7 @@ index 6c2083a..141ac4f 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1438,9 +3195,9 @@ void DrawExitPrompt() {
+@@ -1438,9 +3292,9 @@ void DrawExitPrompt() {
      if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
      if (!ImGui::BeginPopupModal(kTitle, &g_exitPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
      ImGui::TextUnformatted("Quit the game?");
@@ -20451,7 +20974,7 @@ index 6c2083a..141ac4f 100644
      if (!g_exitPromptOpen) ImGui::CloseCurrentPopup();
      ImGui::EndPopup();
  }
-@@ -1451,100 +3208,203 @@ void DrawRestartPrompt() {
+@@ -1451,100 +3305,203 @@ void DrawRestartPrompt() {
      if (!ImGui::BeginPopupModal(kTitle, &g_restartPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
      ImGui::TextUnformatted(g_wiiRemotesEnabled ? "Wii Remotes will be used after you restart the game."
                                                 : "Wii Remotes will stop being used after you restart the game.");
@@ -20730,7 +21253,7 @@ index 6c2083a..141ac4f 100644
  }
  
  // Steam's desktop layout maps B to Escape on Valve controllers.
-@@ -1608,14 +3468,435 @@ void PersistDisplayModeIfChanged() {
+@@ -1608,14 +3565,435 @@ void PersistDisplayModeIfChanged() {
  
  void ApplyInputBlockState() {
      const bool blocked = controller_mapping_wizard::IsActive() || g_rebind.active ||
@@ -21167,7 +21690,7 @@ index 6c2083a..141ac4f 100644
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +3908,23 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,10 +4005,32 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -21175,6 +21698,8 @@ index 6c2083a..141ac4f 100644
 +    LifeKing_HLE_SetMaxDetail(g_maxDetail);
 +    LifeKing_HLE_SetCameraMode(g_cameraMode);
 +    LifeKing_HLE_SetMouseSensitivity(static_cast<float>(g_mouseSensitivityPercent) / 100.0f);
++    ApplyFirstPersonOptions();
++    LifeKing_HLE_SetFirstPerson(g_firstPerson);
 +    LifeKing_HLE_SetShadowResolution(g_shadowResolution);
 +    LifeKing_HLE_SetShadowSoftness(g_shadowSoftness);
 +    LifeKing_HLE_SetShadowDistance(g_shadowDistance);
@@ -21191,7 +21716,14 @@ index 6c2083a..141ac4f 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1647,6 +3945,8 @@ void InitializeRuntimeSettings() noexcept {
+     const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
++    if (RuntimeConfigFile::FrameInterpolationFps(0) != 0) {
++        RuntimeConfigFile::SetFrameInterpolationFps(0);  // the option is gone (DLSS Frame Generation)
++    }
+     LimitResolutionForFrameRate();
+     aurora_set_frame_interpolation_fps(targetFps);
+     aurora_set_display_mode(static_cast<AuroraDisplayMode>(g_displayMode));
+@@ -1647,6 +4047,8 @@ void InitializeRuntimeSettings() noexcept {
  }
  
  void HandleEvents(const AuroraEvent* events) noexcept {
@@ -21200,7 +21732,7 @@ index 6c2083a..141ac4f 100644
      if (!events) {
          return;
      }
-@@ -1658,11 +3958,43 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +4060,52 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -21234,6 +21766,15 @@ index 6c2083a..141ac4f 100644
 +            RuntimeConfigFile::SetCelShading(g_celShading);
 +            ShowHotkeyNotice(g_celShading ? "Cel shading: On" : "Cel shading: Off");
 +        }
++        // V: My Life as a King's first person on / off (saved; lifeking_camera.cpp). Not while F10 or a
++        // prompt is over the game.
++        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_V) && IsLifeKingGame() &&
++            !InputBindings::InputBlocked()) {
++            g_firstPerson = !g_firstPerson;
++            LifeKing_HLE_SetFirstPerson(g_firstPerson);
++            RuntimeConfigFile::SetFirstPerson(g_firstPerson);
++            ShowHotkeyNotice(g_firstPerson ? "First person: On (V)" : "First person: Off (V)");
++        }
 +        // F12: photo mode on / off. F11: save the picture (photo mode or not).
 +        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F12)) {
 +            SetPhotoMode(!g_photoMode);
@@ -21245,7 +21786,7 @@ index 6c2083a..141ac4f 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +4012,11 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +4123,11 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -21258,7 +21799,7 @@ index 6c2083a..141ac4f 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +4050,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +4161,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -21266,12 +21807,13 @@ index 6c2083a..141ac4f 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1722,16 +4059,35 @@ void Draw() noexcept {
+@@ -1722,16 +4170,36 @@ void Draw() noexcept {
      if (!StartupScreenVisible()) {
          DrawShaderCompilationStatus();
      }
 +    PollPhotoResults();
      DrawFpsOverlay();
++    DrawFirstPersonComment();
 +    DrawPhotoPanel();
 +    lifeking_textlog::DrawOverlay();
      DrawTopBar();

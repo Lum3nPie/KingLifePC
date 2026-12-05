@@ -20,6 +20,33 @@ function	lkOptionsWanted()
 	}
 	return false;
 }
+::lkSelfHidden	<- false;	// lkSelfBody hid the king's model
+function	lkSelfBody( hide )
+{
+	// First person with "Show own body" off (runtime hle/lifeking_camera.cpp): the king's model is
+	// hidden while the eyes hold the view, and shown again after, unless the game itself hid him
+	// meanwhile (ArchActor._bHide, a scene).
+	if( hide == ::lkSelfHidden ){
+		return;
+	}
+	try{
+		local king = ::world.getSelf();
+		if( king == null || king._actorResourceID < 0 ){
+			return;
+		}
+		if( hide ){
+			::worldEngine.setVisibility( king._actorResourceID, false );
+		}
+		else
+		if( !king._bHide ){
+			::worldEngine.setVisibility( king._actorResourceID, true );
+		}
+		::lkSelfHidden = hide;
+	}
+	catch( e ){
+		::lkSelfHidden = hide;
+	}
+}
 function	lkMouseDelta( pm )
 {
 	// The top view's cursor (ModeGameViewCity, make_fps60_scripts.py): the mouse's move since the
@@ -304,6 +331,7 @@ function	lkMenuMouse( mm )
 			::lkWalkingFrames--;
 			flags = flags | 32;
 		}
+		lkSelfBody( ( st & 65536 ) != 0 );
 		local menu = mm._currentMenu;
 		local open = ( menu != null && menu != mm._rootMenu );
 		if( open ){

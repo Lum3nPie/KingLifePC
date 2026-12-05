@@ -6,7 +6,7 @@ PowerPC code is translated to C++ by [WiiCompiled](https://github.com/patchzyy/W
 its runtime. Rendering goes through [aurora](https://github.com/encounter/aurora) on Dawn
 (Direct3D 12 or Vulkan).
 
-Latest tag: **v1.2**. The version in development is **1.4** (1.3 had no tag). Features marked *(in development)* are
+Latest tag: **v1.2**. The current version is **1.5** (1.3, 1.4 and 1.5 have no tag). Features marked *(in development)* are
 in the patches of this branch but not yet in a tagged version. Features marked *(test)* can change.
 
 > [!IMPORTANT]
@@ -39,6 +39,7 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   | Zoom | Mouse wheel (Modern camera) |
   | Z, L, R | Left Shift, 1, 2 (top row) |
   | Options | Esc while the king walks |
+  | First person on / off | V |
 
 - **Mouse in the menus.** The option under the mouse is selected, a click confirms and the wheel
   scrolls. This also works on the name keyboard and on the arrows of the building menu. In the top
@@ -46,6 +47,12 @@ in the patches of this branch but not yet in a tagged version. Features marked *
 - **Modern camera.** "Original" (the game's camera) or "Modern": it turns freely around the king
   with the mouse or the right stick, does not go through walls or the ground, and zooms with the
   mouse wheel or L2 / R2. Cutscenes always use the game's camera.
+- **First person.** V (or F10 > Controls > First person) puts the view in the king's eyes while he
+  walks: the mouse or the right stick looks around, R3 or a middle click looks level again. Look down
+  to see your own body and feet. The king is a little self-aware: look at your feet or at the sky for a
+  moment, or walk into a wall, and he says a word about it. Options: look speed, show own body,
+  self-aware comments. Talks, cutscenes, building views and the top view keep the game's camera.
+  Off by default.
 
 ### Picture and performance
 
@@ -86,10 +93,13 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   - **Upscaling: AMD FSR 1** (EASU + RCAS sharpening, MIT): when Display > Resolution is lower than the
     window (for example Native 1x or 2x on a 4K screen), a sharper upscale than the plain scaler.
   - **Upscaling: NVIDIA DLSS, AMD FSR 3.1, AMD FSR 4, Intel XeSS** *(test)*: temporal upscalers, also
-    anti-aliasing. Same condition (Display > Resolution lower than the window, at most 3x). They need
-    Direct3D 12 (Display > Graphics API) and do not run with frame interpolation. The game's menus and
+    anti-aliasing. Effects > Upscaling > Mode sets the render size from the window size, like modern
+    games: Native AA (DLAA), Ultra Quality, Quality, Balanced, Performance, Ultra Performance (Display >
+    Resolution is then not used). They need Direct3D 12 (Display > Graphics API). The game's menus and
     text are put back from the plain upscale, so they do not smear. Motion comes from the depth and the
-    game camera: animated characters have no motion of their own and can ghost a little.
+    game camera: animated characters have no motion of their own; a ghosting fix puts the current
+    picture back on moving characters. With Storybook (cel shading), the outlines are drawn after the
+    upscaler so they keep their detail, follow the fades, depth of field and sun rays, and do not ghost.
     DLSS: NVIDIA RTX GPU, "DLSS model" K (DLSS 4), L or M (DLSS 4.5). FSR 4: Radeon RX 9000 only (on
     other GPUs the status line says it is not offered; use FSR 3.1). F10 shows what runs.
     **The upscaler DLLs are not in this repository and not in the release** (their licences allow
@@ -100,6 +110,16 @@ in the patches of this branch but not yet in a tagged version. Features marked *
     - FSR 3.1 / FSR 4: `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` (AMD
       FidelityFX SDK).
     - XeSS: `libxess.dll` (Intel XeSS SDK 3.0.2, `bin`).
+  - **DLSS Frame Generation** *(test)*: with DLSS, Effects > Upscaling > Frame generation: Off, 2x, 3x,
+    4x, Match the screen (game FPS x N = the refresh rate, for example 60 FPS on 240 Hz = 4x; the game
+    keeps its own FPS and speed), NVIDIA dynamic (DLSS picks N; it can lower the game's FPS). RTX 40 or 50
+    (3x and more: RTX 50), Hardware-accelerated GPU scheduling on. It needs GPU time: if the game falls
+    below its FPS (it then runs slower), use a lower DLSS mode (Quality in place of DLAA at 4K). Off in
+    menus. Extra DLLs from the same Streamline `bin/x64`: `sl.dlss_g.dll`, `nvngx_dlssg.dll`,
+    `sl.reflex.dll`, `sl.pcl.dll`. The old Frame interpolation option is removed.
+  - **Variable refresh rate (VRR)** *(test)*: the "VRR (G-SYNC / FreeSync)" box next to VSync presents without waiting for the retrace
+    (tearing allowed) so G-SYNC or FreeSync can follow the game. Turn on G-SYNC for windowed and full
+    screen in the NVIDIA driver.
 - **Photo mode (test)** *(in development)*: **F12** hides the game's menus and text and blocks the game
   controls (a small panel shows the options; Esc or F12 leaves). **F11** saves the picture, with every
   effect and without the F10 menu or the panel, as a PNG in the `screenshots` folder next to
@@ -123,6 +143,8 @@ in the patches of this branch but not yet in a tagged version. Features marked *
 
 - **Add-on content (DLC).** The 15 packs of the WiiWare add-on content, installed from your own
   dump (launcher, or `port/tools/install_dlc.py`). The Wii Shop entries are removed from the menus.
+  At New Game you choose which DLC groups the new kingdom uses (Outfits, Quests and places, Tribes);
+  each save keeps its own choice and the save slots show it.
 - **Language selection** *(in development)*: English, plus every text pack that is installed, in F10
   and in the game's Options menu (applied at the next start). Text packs are made by
   `port/tools/make_lang_packs.py` from translated text tables.

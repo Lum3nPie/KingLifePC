@@ -223,6 +223,68 @@ SIZED_RULES = [
     (b"\t\t_arraySelectItem = array(0);\r\n",
      b"\t\t_arraySelectItem = array(0);\r\n\t\t::lkCursors.append( this.weakref() );\r\n", 1,
      "mouse in the menus: lists of options", "ProgramSystemComp"),
+    # Add-on content on or off per kingdom (Liara; dlc_choice.nut). Only the DLC copies of the program
+    # scripts (packs 8-10, ".nut.press"): without DLC there is nothing to choose. The New Game window
+    # (MenuTitle steps 700-701) picks the groups, each save keeps its own (the pack list the game
+    # already writes in it), and the save slots show it. The package manager's loops and the world's
+    # createPackData go through ::lkActivePacks().
+    (b"class ArchPackageManager\r\n",
+     crlf("dlc_choice.nut") + b"class ArchPackageManager\r\n", 1,
+     "DLC choice: functions", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t::DebugPrintLn(\"triggerFlags()\");\r\n\r\n\t\tforeach(packIndex, package in ::pack) {",
+     b"\t\t::DebugPrintLn(\"triggerFlags()\");\r\n\r\n\t\tforeach(packIndex, package in ::lkActivePacks(\"flags\")) {", 1,
+     "DLC choice: flags of the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t::DebugPrintLn(\"createPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::pack) {",
+     b"\t\t::DebugPrintLn(\"createPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::lkActivePacks(null)) {", 1,
+     "DLC choice: data of the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t::DebugPrintLn(\"unloadPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::pack) {",
+     b"\t\t::DebugPrintLn(\"unloadPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::lkActivePacks(null)) {", 1,
+     "DLC choice: unload of the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t::DebugPrintLn(\"updateAllPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::pack) {",
+     b"\t\t::DebugPrintLn(\"updateAllPackageData()\");\r\n\r\n\t\tforeach(packIndex, package in ::lkActivePacks(\"load\")) {", 1,
+     "DLC choice: load-time update of the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\tlocal packageList = array(::pack.len());\r\n\t\tlocal i=0;\r\n\t\tforeach(idx, package in ::pack) {",
+     b"\t\tlocal lkActive = ::lkActivePacks(null);\r\n\t\tlocal packageList = array(lkActive.len());\r\n"
+     b"\t\tlocal i=0;\r\n\t\tforeach(idx, package in lkActive) {", 1,
+     "DLC choice: the save lists the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\tfunction createPackData()\r\n\t{\r\n\t\tforeach(packIndex, package in ::pack) {",
+     b"\tfunction createPackData()\r\n\t{\r\n\t\tforeach(packIndex, package in ::lkActivePacks(null)) {", 1,
+     "DLC choice: world data of the packs on", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t::game.inherit(inheritData.game);\r\n",
+     b"\t\t::lkPacksFromSave(inheritSlotNum);\r\n\t\t::game.inherit(inheritData.game);\r\n", 1,
+     "DLC choice: New Game+ keeps the cleared save's packs", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t\t\t\t::saveData.eraseCurrentSaveGame();\r\n\r\n\t\t\t\t\t_windowSaveData.close();\r\n\r\n"
+     b"\t\t\t\t\t_step = STEP_GAME_START;",
+     b"\t\t\t\t\t::saveData.eraseCurrentSaveGame();\r\n\r\n\t\t\t\t\t_windowSaveData.close();\r\n\r\n"
+     b"\t\t\t\t\t_step = 700;", 1,
+     "DLC choice: New Game on an empty slot asks first", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t\t\t\tsetGameStartMode( MODE_NEW_GAME, _windowSaveData.getCurrentIndex() );\r\n\r\n"
+     b"\t\t\t\t\t_step = STEP_GAME_START;",
+     b"\t\t\t\t\tsetGameStartMode( MODE_NEW_GAME, _windowSaveData.getCurrentIndex() );\r\n\r\n"
+     b"\t\t\t\t\t_step = 700;", 1,
+     "DLC choice: New Game over a save asks first", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t\tcase STEP_OVER_CONTINUE_ERROR:\r\n",
+     b"\t\t\tcase 700:\r\n"
+     b"\t\t\t\tif( !::lkHasDlc() ){\r\n\t\t\t\t\t_step = STEP_GAME_START;\r\n\t\t\t\t\tbreak;\r\n\t\t\t\t}\r\n"
+     b"\t\t\t\t::lkDlcFill( _windowSystem, 100 );\r\n"
+     b"\t\t\t\t_windowSystem.open();\r\n"
+     b"\t\t\t\t_windowSystem.waitSelect();\r\n"
+     b"\t\t\t\t_step++;\r\n\t\t\t\tbreak;\r\n"
+     b"\t\t\tcase 701:\r\n"
+     b"\t\t\t\tif( _windowSystem.isWait() ){\r\n\t\t\t\t\tbreak;\r\n\t\t\t\t}\r\n"
+     b"\t\t\t\t::lkDlcDo <- ::lkDlcPick( _windowSystem );\r\n"
+     b"\t\t\t\tif( ::lkDlcDo == 0 ){\r\n\t\t\t\t\t_windowSystem.waitSelect();\r\n\t\t\t\t\tbreak;\r\n\t\t\t\t}\r\n"
+     b"\t\t\t\t_windowSystem.close();\r\n"
+     b"\t\t\t\t_step = ( ::lkDlcDo == 1 ) ? STEP_GAME_START : STEP_NEW_GAME;\r\n"
+     b"\t\t\t\tbreak;\r\n"
+     b"\t\t\tcase STEP_OVER_CONTINUE_ERROR:\r\n", 1,
+     "DLC choice: the New Game window", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\t\t_textBoxScore.clear();\r\n\t\t_textBoxLevel.clear();\r\n",
+     b"\t\t::lkDlcStampTo( _textBoxDate, saveIndex );\r\n\t\t_textBoxScore.clear();\r\n\t\t_textBoxLevel.clear();\r\n", 1,
+     "DLC choice: stamp on the save slots", "ProgramArchlordComp_en_us.nut.press"),
+    (b"\tfunction updateLoadGame(save, index) {\r\n\t\tif ( \"world\" in save ) {\r\n",
+     b"\tfunction updateLoadGame(save, index) {\r\n\t\tif ( \"world\" in save ) {\r\n\t\t\t::lkPacksFromSave(index);\r\n", 1,
+     "DLC choice: a loaded save takes its packs", "ProgramSystemComp.nut.press"),
 ]
 
 
