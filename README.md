@@ -143,8 +143,13 @@ in the patches of this branch but not yet in a tagged version. Features marked *
 
 - **Add-on content (DLC).** The 15 packs of the WiiWare add-on content, installed from your own
   dump (launcher, or `port/tools/install_dlc.py`). The Wii Shop entries are removed from the menus.
-  At New Game you choose which DLC groups the new kingdom uses (Outfits, Quests and places, Tribes);
-  each save keeps its own choice and the save slots show it.
+  At **New Game**, a window lets you choose the add-on content of the new kingdom: Outfits, Quests
+  and places, Tribes (each On or Off). Each save keeps its own choice, and the save slots show it
+  ("DLC: All", "DLC: Off" or the groups that are on).
+- **Up to 100 save slots.** The save list scrolls (3 rows on screen) and shows the newest save
+  first. New Game puts a free slot at the top. Slots 1-3 stay in `ARCH.SAV` as before; slots 4-100
+  are noted in `LKSLOTS.SAV` and saved in `DAT3.SAV` to `DAT99.SAV`, in the same save folder.
+  Your old saves stay as they are and load as before. No delete in the list yet.
 - **Language selection** *(in development)*: English, plus every text pack that is installed, in F10
   and in the game's Options menu (applied at the next start). Text packs are made by
   `port/tools/make_lang_packs.py` from translated text tables.
