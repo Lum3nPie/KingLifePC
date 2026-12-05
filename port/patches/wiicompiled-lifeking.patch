@@ -1333,7 +1333,7 @@ index e3ba175..258804b 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..169ac58
+index 0000000..0d103a3
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
 @@ -0,0 +1,11 @@
@@ -1341,7 +1341,7 @@ index 0000000..169ac58
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "1.3"
++#define LIFEKING_VERSION "1.4"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 +
 +// KingLife 1.0/1.1 locked the language to English (Liara, 2026-12-03). Unlocked again on 2026-12-04

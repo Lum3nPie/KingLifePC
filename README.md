@@ -6,7 +6,7 @@ PowerPC code is translated to C++ by [WiiCompiled](https://github.com/patchzyy/W
 its runtime. Rendering goes through [aurora](https://github.com/encounter/aurora) on Dawn
 (Direct3D 12 or Vulkan).
 
-Latest tag: **v1.2**. The version in development is **1.3**. Features marked *(in development)* are
+Latest tag: **v1.2**. The version in development is **1.4** (1.3 had no tag). Features marked *(in development)* are
 in the patches of this branch but not yet in a tagged version. Features marked *(test)* can change.
 
 > [!IMPORTANT]
