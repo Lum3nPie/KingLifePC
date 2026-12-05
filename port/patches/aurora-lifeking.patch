@@ -6307,10 +6307,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..b29dae3
+index 0000000..ea79845
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1784 @@
+@@ -0,0 +1,1781 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6835,12 +6835,9 @@ index 0000000..b29dae3
 +    // Liara 05/12: a character (feet, legs) casts only a short shadow, as with Length 10 (0.1
 +    // world units): the long march skips character pixels, a short march takes everything.
 +    let marks = u.sun.w > 0.5;
-+    // A character itself gets no contact shadow (Liara 05/12: faces had a dark dotted pattern from
-+    // their own hat and hair; a hat or a bow is a rigid part, drawn like the world, so it cannot be
-+    // told apart). The game lights the characters itself.
-+    if (marks && is_character(sp)) {
-+        return c;
-+    }
++    // On a character itself: the long march only (the shadow of a hat or hair on the face, which
++    // Liara likes); the short march there would follow the creases between the face polygons.
++    let on_character = marks && is_character(sp);
 +    var shadow = 0.0;
 +    for (var i = 0; i < 16; i++) {
 +        let t = (f32(i) + noise) / 16.0;
@@ -6866,7 +6863,7 @@ index 0000000..b29dae3
 +        }
 +    }
 +    let short_len = min(len, 0.1);
-+    if (marks && short_len < len) {
++    if (marks && !on_character && short_len < len) {
 +        let short_thickness = 0.25 * short_len + 0.01 * dist;
 +        for (var i = 0; i < 8; i++) {
 +            let t = (f32(i) + noise) / 8.0;
