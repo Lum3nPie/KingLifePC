@@ -78,7 +78,7 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   - **Bloom**: soft glow around the sky, the sun and bright walls (strength, threshold, radius). Menus and
     text do not glow.
   - **Contact shadows**: small sharp shadows from the sun where the game's own shadows miss them (feet,
-    objects on tables, corners, door niches). Strength and length.
+    objects on tables, corners, door niches). Strength and length; characters always cast short ones.
   - **Sun rays**: shafts of light from the bright sky, from the sun disc drawn in the sky (strength, length).
   - **Upscaling: AMD FSR 1** (EASU + RCAS sharpening, MIT): when Display > Resolution is lower than the
     window (for example Native 1x or 2x on a 4K screen), a sharper upscale than the plain scaler.

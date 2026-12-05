@@ -1652,10 +1652,10 @@ index e99514d..730f6c0 100644
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
 new file mode 100644
-index 0000000..56feeda
+index 0000000..0dbb0f9
 --- /dev/null
 +++ b/lib/gx/cel_scene.cpp
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,185 @@
 +#include "cel_scene.hpp"
 +
 +#include "gx.hpp"
@@ -1671,6 +1671,7 @@ index 0000000..56feeda
 +std::atomic_bool g_celWanted = false;
 +std::atomic_bool g_aoWanted = false;
 +std::atomic_uint32_t g_postWanted = 0;
++std::atomic_bool g_normalsWanted = false;
 +bool enabled() noexcept {
 +  return g_celWanted.load(std::memory_order_relaxed) || g_aoWanted.load(std::memory_order_relaxed) ||
 +         g_postWanted.load(std::memory_order_relaxed) != 0;
@@ -1700,7 +1701,9 @@ index 0000000..56feeda
 +void snapshot() noexcept {
 +  g_sawPerspective = false;
 +  gfx::ResolvedTargets targets;
-+  if (!gfx::resolve_pass_recorded({.color = true, .depth = !g_inCopyChain}, targets) || !targets.color) {
++  const bool normals = !g_inCopyChain && g_normalsWanted.load(std::memory_order_relaxed);
++  if (!gfx::resolve_pass_recorded({.color = true, .depth = !g_inCopyChain, .normal = normals}, targets) ||
++      !targets.color) {
 +    g_current = {};
 +    return;
 +  }
@@ -1708,6 +1711,7 @@ index 0000000..56feeda
 +      .valid = true,
 +      .color = targets.color,
 +      .depth = g_inCopyChain ? g_chainDepth : targets.depth,
++      .normal = targets.normal,
 +      .width = targets.width,
 +      .height = targets.height,
 +  };
@@ -1737,6 +1741,7 @@ index 0000000..56feeda
 +    g_postWanted.fetch_and(~user, std::memory_order_relaxed);
 +  }
 +}
++void set_normals_wanted(bool wanted) noexcept { g_normalsWanted.store(wanted, std::memory_order_relaxed); }
 +bool cel_enabled() noexcept { return g_celWanted.load(std::memory_order_relaxed); }
 +
 +void note_sky_sun(float x, float y, float z) noexcept {
@@ -1838,10 +1843,10 @@ index 0000000..56feeda
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/cel_scene.hpp b/lib/gx/cel_scene.hpp
 new file mode 100644
-index 0000000..838c7bd
+index 0000000..dcf9398
 --- /dev/null
 +++ b/lib/gx/cel_scene.hpp
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,77 @@
 +#pragma once
 +
 +// LifeKing cel shading: the 3D scene of a frame without the game's 2D UI on top of it.
@@ -1865,6 +1870,9 @@ index 0000000..838c7bd
 +  bool valid = false;
 +  wgpu::TextureView color;
 +  wgpu::TextureView depth;  // R32Float, the raw (reversed) depth; null when unsupported
++  // RGB10A2 view-space normals; alpha 1 = world, 2/3 = a skinned model (characters), 0 = none.
++  // Null unless asked for (set_normals_wanted) and the device has the normal buffer (no MSAA).
++  wgpu::TextureView normal;
 +  uint32_t width = 0;
 +  uint32_t height = 0;
 +  // The display copy: its source rectangle in pixels of the snapshot, and its vertical copy filter.
@@ -1898,6 +1906,8 @@ index 0000000..838c7bd
 +constexpr uint32_t kPostUserEffects = 1u << 1;
 +constexpr uint32_t kPostUserPhoto = 1u << 2;
 +void set_post_enabled(uint32_t user, bool enabled) noexcept;
++// The snapshots also take the normal buffer (contact shadows: characters apart from the world).
++void set_normals_wanted(bool wanted) noexcept;
 +
 +// Command processor: a draw of the sky's sun disc, towards this view-space direction (the last one
 +// of the frame wins).
@@ -2968,10 +2978,16 @@ index e709ab6..2fb5ea0 100644
  
  // TLUT load trigger (0x65)
 diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
-index 893d6a3..728f7ff 100644
+index 893d6a3..e75bbd2 100644
 --- a/lib/gx/shader.cpp
 +++ b/lib/gx/shader.cpp
-@@ -1209,6 +1209,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+@@ -1205,10 +1205,16 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+       "\n    let mv_nrm = select(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
+       vtx_attr(config, GX_VA_NRM));
+   const bool useNormalTarget = normalAttachment != UINT32_MAX && config.attrs[GX_VA_NRM].attrType != GX_NONE;
+-  if ((useNormalTarget && !info.lightingEnabled) || EnableNormalVisualization) {
++  // The normal target reads in.mv_nrm, lit or not (a lit draw used to miss it: WGSL error).
++  if (useNormalTarget || EnableNormalVisualization) {
      vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
      vtxXfrAttrsPre += "\n    out.mv_nrm = mv_nrm;";
    }
@@ -2983,7 +2999,7 @@ index 893d6a3..728f7ff 100644
  
    uniBufAttrs += "\n    proj: mat4x4f,";
    uniBufAttrs += fmt::format("\n    postex_mtx: array<mat3x4f, {}>,", MaxPnMtx + MaxTexMtx);
-@@ -1737,6 +1742,40 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+@@ -1737,6 +1743,40 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
      fogDepth = "zDepth";
    }
  
@@ -3024,7 +3040,7 @@ index 893d6a3..728f7ff 100644
    if (info.usesFog) {
      uniformPre +=
          "\n"
-@@ -1819,6 +1858,15 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+@@ -1819,6 +1859,15 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
          "var tex{0}_samp: sampler;",
          i, i * 2, i * 2 + 1);
    }
@@ -3040,7 +3056,7 @@ index 893d6a3..728f7ff 100644
  
    if (!prevColorNormalized && !prevAlphaNormalized) {
      fragmentFn += "\n    prev = tev_overflow_vec4f(prev);";
-@@ -1869,6 +1917,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+@@ -1869,6 +1918,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
      fragmentFn += "\n    prev.a = 1.0;";
    }
  
@@ -3052,6 +3068,23 @@ index 893d6a3..728f7ff 100644
    if (dstAlphaMode == DstAlphaMode::Replace) {
      // GX destination alpha is set via the blend constant
      fragmentFn += "\n    prev.a = 1.0;";
+@@ -1887,10 +1941,14 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+     fragmentOutputType = "FragmentOutput"sv;
+     fragmentReturn = "\n    var out: FragmentOutput;\n    out.color = prev;";
+     if (useNormalTarget) {
+-      fragmentReturn +=
++      // LifeKing contact shadows (webgpu/post.cpp): a draw with a matrix per vertex (a skinned model:
++      // characters) writes 2/3 in the 2-bit alpha instead of 1, so the pass can tell it from the world.
++      const bool skinned = config.attrs[GX_VA_PNMTXIDX].attrType != GX_NONE;
++      fragmentReturn += fmt::format(
+           "\n    let nrm_len_sq = dot(in.mv_nrm, in.mv_nrm);"
+           "\n    let unit_nrm = select(vec3f(0.0), normalize(in.mv_nrm), nrm_len_sq > 1e-10);"
+-          "\n    out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, 1.0, nrm_len_sq > 1e-10));";
++          "\n    out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, {}, nrm_len_sq > 1e-10));",
++          skinned ? "0.6667" : "1.0");
+     } else {
+       fragmentReturn += "\n    out.normal = vec4f(0.5, 0.5, 0.5, 0.0);";
+     }
 diff --git a/lib/gx/shader_info.cpp b/lib/gx/shader_info.cpp
 index f5df625..826274e 100644
 --- a/lib/gx/shader_info.cpp
@@ -6221,10 +6254,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..7cb4a4c
+index 0000000..979f2a0
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1734 @@
+@@ -0,0 +1,1778 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6672,7 +6705,7 @@ index 0000000..7cb4a4c
 +  float proj0[4];  // p00, p02, p11, p12
 +  float proj1[4];  // p22, p23, ray length (world units), strength
 +  float size[4];   // snapshot width, height, 1/width, 1/height
-+  float sun[4];    // view-space direction to the sun
++  float sun[4];    // view-space direction to the sun; w = 1 when normal_tex marks the characters
 +};
 +static_assert(sizeof(ContactUniforms) == 64);
 +
@@ -6682,9 +6715,17 @@ index 0000000..7cb4a4c
 +@group(0) @binding(1) var color_tex: texture_2d<f32>;
 +@group(0) @binding(2) var depth_tex: texture_2d<f32>;
 +@group(0) @binding(3) var fit_tex: texture_2d<f32>;
++@group(0) @binding(4) var normal_tex: texture_2d<f32>;
 +
 +@vertex
 +fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++// A skinned model (a character) there: the normal buffer's alpha is 2/3 (gx/shader.cpp).
++fn is_character(sp: vec2<f32>) -> bool {
++    let size = vec2<i32>(textureDimensions(normal_tex));
++    let a = textureLoad(normal_tex, clamp(vec2<i32>(floor(sp)), vec2<i32>(0), size - vec2<i32>(1)), 0).a;
++    return a > 0.5 && a < 0.85;
++}
 +
 +fn raw_at(sp: vec2<f32>) -> f32 {
 +    let size = vec2<i32>(textureDimensions(depth_tex));
@@ -6738,6 +6779,9 @@ index 0000000..7cb4a4c
 +    let len = u.proj1.z;
 +    let thickness = 0.25 * len + 0.01 * dist;
 +    let bias = 0.02 + 0.002 * dist;
++    // Liara 05/12: a character (feet, legs) casts only a short shadow, as with Length 10 (0.1
++    // world units): the long march skips character pixels, a short march takes everything.
++    let marks = u.sun.w > 0.5;
 +    var shadow = 0.0;
 +    for (var i = 0; i < 16; i++) {
 +        let t = (f32(i) + noise) / 16.0;
@@ -6755,8 +6799,35 @@ index 0000000..7cb4a4c
 +        }
 +        let d = view_z(r) - q.z;  // > 0: the surface there is nearer to the camera than the ray
 +        if (d > bias && d < thickness) {
++            if (marks && is_character(qs)) {
++                continue;
++            }
 +            shadow = 1.0 - t * t;
 +            break;
++        }
++    }
++    let short_len = min(len, 0.1);
++    if (marks && short_len < len) {
++        let short_thickness = 0.25 * short_len + 0.01 * dist;
++        for (var i = 0; i < 8; i++) {
++            let t = (f32(i) + noise) / 8.0;
++            let q = p + u.sun.xyz * (short_len * t);
++            if (q.z >= -0.05) {
++                break;
++            }
++            let qs = to_scene(q);
++            if (qs.x < 0.0 || qs.y < 0.0 || qs.x >= u.size.x || qs.y >= u.size.y) {
++                break;
++            }
++            let r = raw_at(qs);
++            if (r <= 0.000001) {
++                continue;
++            }
++            let d = view_z(r) - q.z;
++            if (d > bias && d < short_thickness) {
++                shadow = max(shadow, 1.0 - t * t);
++                break;
++            }
 +        }
 +    }
 +    // Fades out far away (the game's shadow map covers that) and on the UI.
@@ -7161,6 +7232,7 @@ index 0000000..7cb4a4c
 +  wgpu::Buffer contactUniforms;
 +  wgpu::Buffer contactUiUniforms;
 +  Target contactOutput;
++  Target noNormals;  // contact shadows without the normal buffer: no character marks
 +  wgpu::BindGroupLayout fadeFitLayout;
 +  wgpu::RenderPipeline fadeFitPipeline;
 +  Target fadeFit;
@@ -7561,8 +7633,9 @@ index 0000000..7cb4a4c
 +  if (!s.contactLayout) {
 +    const auto ui = ui_layout_entries();
 +    s.contactLayout = make_layout("Contact shadows layout", std::array{uniform_entry(0), texture_entry(1),
-+                                                                      texture_entry(2), texture_entry(3), ui[0],
-+                                                                      ui[1], ui[2]});
++                                                                      texture_entry(2), texture_entry(3),
++                                                                      texture_entry(4), ui[0], ui[1], ui[2]});
++    s.noNormals.ensure("No normals", 1, 1, wgpu::TextureFormat::RGBA8Unorm);
 +    s.fadeFitLayout = make_layout("Fade fit layout", std::array{ui[0], ui[1], ui[2]});
 +    s.fadeFitPipeline =
 +        make_pipeline("Fade fit pipeline", with_ui(kFadeFitShader), s.fadeFitLayout, wgpu::TextureFormat::RGBA16Float);
@@ -7580,8 +7653,8 @@ index 0000000..7cb4a4c
 +  s.contactOutput.ensure("Contact shadows output", w, h, shown.format);
 +  if (!s.loggedContact) {
 +    s.loggedContact = true;
-+    Log.info("Contact shadows on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}", w, h, scene.sun[0], scene.sun[1],
-+             scene.sun[2]);
++    Log.info("Contact shadows on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}, characters {}", w, h, scene.sun[0],
++             scene.sun[1], scene.sun[2], scene.normal ? "marked" : "not marked (no normal buffer)");
 +  }
 +  const float* pr = scene.projection;
 +  const float sw = static_cast<float>(scene.width);
@@ -7590,7 +7663,7 @@ index 0000000..7cb4a4c
 +      .proj0 = {pr[0], pr[1], pr[2], pr[3]},
 +      .proj1 = {pr[4], pr[5], current.contactLength, current.contactStrength},
 +      .size = {sw, sh, 1.f / sw, 1.f / sh},
-+      .sun = {scene.sun[0], scene.sun[1], scene.sun[2], 0.f},
++      .sun = {scene.sun[0], scene.sun[1], scene.sun[2], scene.normal ? 1.f : 0.f},
 +  };
 +  g_queue.WriteBuffer(s.contactUniforms, 0, &uniforms, sizeof(uniforms));
 +  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
@@ -7607,6 +7680,9 @@ index 0000000..7cb4a4c
 +                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
 +                                      wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
 +                                      wgpu::BindGroupEntry{.binding = 3, .textureView = s.fadeFit.view},
++                                      wgpu::BindGroupEntry{.binding = 4,
++                                                           .textureView = scene.normal ? scene.normal
++                                                                                       : s.noNormals.view},
 +                                      uiEntries[0],
 +                                      uiEntries[1],
 +                                      uiEntries[2],
@@ -7821,6 +7897,7 @@ index 0000000..7cb4a4c
 +      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f) ||
 +      (clean.sunRays && clean.sunRaysStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
++  gx::cel_scene::set_normals_wanted(clean.contactShadows && clean.contactStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserPhoto, clean.photoHideUi);
 +}
 +
