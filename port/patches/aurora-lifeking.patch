@@ -6080,10 +6080,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..7eb6759
+index 0000000..78954b3
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1721 @@
+@@ -0,0 +1,1724 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6660,10 +6660,13 @@ index 0000000..7eb6759
 +        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 +    }
 +    let csize = vec2<i32>(textureDimensions(color_tex));
-+    let c = textureLoad(color_tex, clamp(vec2<i32>(floor(fp)), vec2<i32>(0), csize - vec2<i32>(1)), 0).rgb;
++    let shown = textureLoad(color_tex, clamp(vec2<i32>(floor(fp)), vec2<i32>(0), csize - vec2<i32>(1)), 0).rgb;
++    // Under the UI (dialog boxes, bubbles), the sky of the scene snapshot: the UI does not block
++    // the rays (Liara 05/12).
++    let c = mix(shown, scene_at(fp), ui_mask(fp));
 +    let lin = pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 +    let l = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-+    return vec4<f32>(lin * smoothstep(0.25, 0.8, l) * (1.0 - ui_mask(fp)), 1.0);
++    return vec4<f32>(lin * smoothstep(0.25, 0.8, l), 1.0);
 +}
 +)";
 +
