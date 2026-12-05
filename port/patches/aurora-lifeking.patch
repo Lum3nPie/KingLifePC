@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..00c398f 100644
+index 0f2a02a..637e7b0 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,121 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,124 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -152,6 +152,9 @@ index 0f2a02a..00c398f 100644
 +  float bloomStrength;      // 0..1
 +  float bloomThreshold;     // 0..1: brightness where the glow starts
 +  float bloomRadius;        // 0..1: size of the glow
++  bool contactShadows;      // short screen-space shadows from the sun (LifeKing gives the sun)
++  float contactStrength;    // 0..1
++  float contactLength;      // world units, 0.1..4
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -1617,10 +1620,10 @@ index e99514d..730f6c0 100644
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
 new file mode 100644
-index 0000000..7b413d6
+index 0000000..6527488
 --- /dev/null
 +++ b/lib/gx/cel_scene.cpp
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,166 @@
 +#include "cel_scene.hpp"
 +
 +#include "gx.hpp"
@@ -1676,6 +1679,9 @@ index 0000000..7b413d6
 +  g_current.hasProjection = g_hasProjection;
 +  std::copy(std::begin(g_projection), std::end(g_projection), std::begin(g_current.projection));
 +  std::copy(std::begin(g_fog), std::end(g_fog), std::begin(g_current.fog));
++  for (int i = 0; i < 4; ++i) {
++    g_current.sun[i] = g_gxState.normalMapLight[i];
++  }
 +}
 +
 +void reset_chain() noexcept {
@@ -1786,10 +1792,10 @@ index 0000000..7b413d6
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/cel_scene.hpp b/lib/gx/cel_scene.hpp
 new file mode 100644
-index 0000000..896cf1d
+index 0000000..58a305d
 --- /dev/null
 +++ b/lib/gx/cel_scene.hpp
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +#pragma once
 +
 +// LifeKing cel shading: the 3D scene of a frame without the game's 2D UI on top of it.
@@ -1825,6 +1831,8 @@ index 0000000..896cf1d
 +  float projection[6] = {};
 +  // The fog of the last 3D draw that had fog (GX: type, a, b, c; see gx/shader.cpp). Type 0 = none.
 +  float fog[4] = {};
++  // The view-space direction towards the sun (GXSetNormalMaps, LifeKing); w = 1 when known.
++  float sun[4] = {};
 +};
 +
 +// Whether the snapshots are taken (cel shading on). Any thread.
@@ -1853,7 +1861,7 @@ index 0000000..896cf1d
 +
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index 136ffb6..c88c694 100644
+index 136ffb6..5b30bc0 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
 @@ -2,6 +2,7 @@
@@ -2136,7 +2144,7 @@ index 136ffb6..c88c694 100644
    gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), canMerge ? 0 : 4);
  
    // Try to merge with previous draw call
-@@ -920,8 +1133,59 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -920,8 +1133,60 @@ void handle_aurora(ByteReader& reader) noexcept {
    } else if (subCmd == GX_AURORA_BEGIN_OFFSCREEN) {
      const u32 width = reader.read<u32>();
      const u32 height = reader.read<u32>();
@@ -2188,7 +2196,8 @@ index 136ffb6..c88c694 100644
 +      texture::invalidate_bindings();
 +    }
 +    std::copy(std::begin(strength), std::end(strength), std::begin(g_gxState.normalMapStrength));
-+    g_gxState.normalMapLight = Vec4<float>{light[0], light[1], light[2], 0.f};
++    // w = 1: the game has given the sun (post effects: contact shadows, sun rays).
++    g_gxState.normalMapLight = Vec4<float>{light[0], light[1], light[2], 1.f};
 +    g_gxState.dirty |= DirtyUniform;
    } else if (subCmd == GX_AURORA_END_OFFSCREEN) {
 +    g_gxState.offscreenLogicalWidth = 0;
@@ -2196,7 +2205,7 @@ index 136ffb6..c88c694 100644
      gfx::end_offscreen();
    } else if (subCmd == GX_AURORA_DESTROY_TEXOBJ) {
      evict_texture_object(reader.read<u32>());
-@@ -970,6 +1234,8 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -970,6 +1235,8 @@ void handle_aurora(ByteReader& reader) noexcept {
      const auto vertexData = reader.take(totalVtxBytes);
      const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
      if (indexCount != 0) {
@@ -2578,7 +2587,7 @@ index e373bf0..6b22758 100644
    g_gxState.loadedTluts.fill({});
    texture::shutdown();
 diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
-index 02be26a..61e824c 100644
+index 02be26a..bf079e2 100644
 --- a/lib/gx/gx.hpp
 +++ b/lib/gx/gx.hpp
 @@ -305,6 +305,32 @@ inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
@@ -2654,7 +2663,7 @@ index 02be26a..61e824c 100644
 +  // GXSetNormalMaps: pack normal maps on/off, strength and the view-space direction to the light.
 +  bool normalMaps = false;
 +  float normalMapStrength[4]{1.f, 1.f, 1.f, 1.f}; // by group: "_n", "_ng", "_nv", "_nc" maps
-+  Vec4<float> normalMapLight{0.f, 1.f, 0.f, 0.f};
++  Vec4<float> normalMapLight{0.f, 1.f, 0.f, 0.f};  // w = 1 once the game gave it
 +  // The texture map whose pack normal map the bound textures offer (-1 = none), and that normal map.
 +  // Found when the texture bind group is built.
 +  s32 normalMapSlot = -1;
@@ -6056,15 +6065,16 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..9222767
+index 0000000..11b6ee1
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,961 @@
+@@ -0,0 +1,1115 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
 +//     optional colour look-up table (LUT strip PNG, as ReShade's LUT.fx uses).
 +//   - Depth of field (from the scene depth, auto focus at the centre) or tilt-shift (miniature look).
++//   - Contact shadows: a short ray from each pixel towards the sun in the depth (screen space).
 +//   - Bloom: soft threshold, mip chain (13-tap down, tent up, as in "Next generation post
 +//     processing in Call of Duty: Advanced Warfare", Jimenez 2014), screen blend in linear light.
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
@@ -6494,6 +6504,88 @@ index 0000000..9222767
 +
 +constexpr int kBloomMaxLevels = 7;
 +
++// ---------------------------------------------------------------------------------------------
++// Contact shadows: from the view position of each pixel (depth + the game's projection, as the SSAO
++// pass), 16 steps towards the sun (view space, from the game's shadow direction). A step behind a
++// nearer surface (within a thickness) puts the pixel in shadow. Small details the game's shadow map
++// misses: feet on the ground, objects on tables, wall corners.
++struct ContactUniforms {
++  float proj0[4];  // p00, p02, p11, p12
++  float proj1[4];  // p22, p23, ray length (world units), strength
++  float size[4];   // snapshot width, height, 1/width, 1/height
++  float sun[4];    // view-space direction to the sun
++};
++static_assert(sizeof(ContactUniforms) == 64);
++
++constexpr std::string_view kContactShader = R"(
++struct ContactUniforms { proj0: vec4<f32>, proj1: vec4<f32>, size: vec4<f32>, sun: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: ContactUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++fn raw_at(sp: vec2<f32>) -> f32 {
++    let size = vec2<i32>(textureDimensions(depth_tex));
++    return textureLoad(depth_tex, clamp(vec2<i32>(floor(sp)), vec2<i32>(0), size - vec2<i32>(1)), 0).r;
++}
++fn view_z(raw: f32) -> f32 { return u.proj1.y / (raw - u.proj1.x); }
++fn view_pos(sp: vec2<f32>, raw: f32) -> vec3<f32> {
++    let z = view_z(raw);
++    let ndc = vec2<f32>(sp.x * u.size.z * 2.0 - 1.0, 1.0 - sp.y * u.size.w * 2.0);
++    return vec3<f32>(-z * (ndc.x + u.proj0.y) / u.proj0.x, -z * (ndc.y + u.proj0.w) / u.proj0.z, z);
++}
++fn to_scene(v: vec3<f32>) -> vec2<f32> {
++    let w = -v.z;
++    let nx = (u.proj0.x * v.x + u.proj0.y * v.z) / w;
++    let ny = (u.proj0.z * v.y + u.proj0.w * v.z) / w;
++    return vec2<f32>((nx * 0.5 + 0.5) * u.size.x, (0.5 - ny * 0.5) * u.size.y);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
++    let sp = ui_u.rect.xy + pos.xy / ui_u.out_size.xy * ui_u.rect.zw;
++    let raw = raw_at(sp);
++    if (raw <= 0.000001 || raw >= 0.999999) {
++        return c;
++    }
++    let p = view_pos(sp, raw);
++    let dist = -p.z;
++    // Interleaved gradient noise: a different start for neighbour pixels, no visible bands.
++    let noise = fract(52.9829189 * fract(dot(floor(pos.xy), vec2<f32>(0.06711056, 0.00583715))));
++    let len = u.proj1.z;
++    let thickness = 0.25 * len + 0.01 * dist;
++    let bias = 0.02 + 0.002 * dist;
++    var shadow = 0.0;
++    for (var i = 0; i < 16; i++) {
++        let t = (f32(i) + noise) / 16.0;
++        let q = p + u.sun.xyz * (len * t);
++        if (q.z >= -0.05) {
++            break;
++        }
++        let qs = to_scene(q);
++        if (qs.x < 0.0 || qs.y < 0.0 || qs.x >= u.size.x || qs.y >= u.size.y) {
++            break;
++        }
++        let r = raw_at(qs);
++        if (r <= 0.000001) {
++            continue;
++        }
++        let d = view_z(r) - q.z;  // > 0: the surface there is nearer to the camera than the ray
++        if (d > bias && d < thickness) {
++            shadow = 1.0 - t * t;
++            break;
++        }
++    }
++    // Fades out far away (the game's shadow map covers that) and on the UI.
++    let fade = 1.0 - smoothstep(40.0, 80.0, dist);
++    let k = shadow * u.proj1.w * fade * (1.0 - ui_mask(pos.xy));
++    return vec4<f32>(c.rgb * (1.0 - 0.6 * k), c.a);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6550,6 +6642,14 @@ index 0000000..9222767
 +  Target bloomUp[kBloomMaxLevels];
 +  Target bloomOutput;
 +  bool loggedBloom = false;
++  // Contact shadows
++  wgpu::BindGroupLayout contactLayout;
++  wgpu::RenderPipeline contactPipeline;
++  wgpu::TextureFormat contactFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer contactUniforms;
++  wgpu::Buffer contactUiUniforms;
++  Target contactOutput;
++  bool loggedContact = false;
 +};
 +State g_state;
 +
@@ -6785,6 +6885,10 @@ index 0000000..9222767
 +  return s.dofOutput.as_source(shown.sampler);
 +}
 +
++TextureWithSampler apply_contact(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                                 const AuroraPostSettings& current);
++
 +TextureWithSampler apply_bloom(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                               const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                               const AuroraPostSettings& current) {
@@ -6902,6 +7006,60 @@ index 0000000..9222767
 +  return s.bloomOutput.as_source(shown.sampler);
 +}
 +
++TextureWithSampler apply_contact(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                                 const AuroraPostSettings& current) {
++  auto& s = g_state;
++  if (!scene_has_depth(scene) || scene.sun[3] < 0.5f) {
++    return shown;  // no 3D scene, or the game has not given the sun (yet)
++  }
++  if (!s.contactLayout) {
++    const auto ui = ui_layout_entries();
++    s.contactLayout = make_layout("Contact shadows layout", std::array{uniform_entry(0), texture_entry(1),
++                                                                      texture_entry(2), ui[0], ui[1], ui[2]});
++    s.contactUniforms = make_uniforms("Contact shadows uniforms", sizeof(ContactUniforms));
++    s.contactUiUniforms = make_uniforms("Contact shadows UI uniforms", sizeof(UiUniforms));
++  }
++  if (!s.contactPipeline || s.contactFormat != shown.format) {
++    s.contactPipeline =
++        make_pipeline("Contact shadows pipeline", with_ui(kContactShader), s.contactLayout, shown.format);
++    s.contactFormat = shown.format;
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  s.contactOutput.ensure("Contact shadows output", w, h, shown.format);
++  if (!s.loggedContact) {
++    s.loggedContact = true;
++    Log.info("Contact shadows on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}", w, h, scene.sun[0], scene.sun[1],
++             scene.sun[2]);
++  }
++  const float* pr = scene.projection;
++  const float sw = static_cast<float>(scene.width);
++  const float sh = static_cast<float>(scene.height);
++  const ContactUniforms uniforms{
++      .proj0 = {pr[0], pr[1], pr[2], pr[3]},
++      .proj1 = {pr[4], pr[5], current.contactLength, current.contactStrength},
++      .size = {sw, sh, 1.f / sw, 1.f / sh},
++      .sun = {scene.sun[0], scene.sun[1], scene.sun[2], 0.f},
++  };
++  g_queue.WriteBuffer(s.contactUniforms, 0, &uniforms, sizeof(uniforms));
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.contactUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.contactUiUniforms, original, scene);
++  draw_fullscreen(encoder, "Contact shadows pass", s.contactOutput.view, s.contactPipeline,
++                  make_bind_group("Contact shadows bind group", s.contactLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.contactUniforms,
++                                                           .size = sizeof(ContactUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  return s.contactOutput.as_source(shown.sampler);
++}
++
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                                 const AuroraPostSettings& current) {
@@ -6969,6 +7127,8 @@ index 0000000..9222767
 +  clean.dofFocusRange = clampf(clean.dofFocusRange, 0.f, 1.f, 0.3f);
 +  clean.tiltCenter = clampf(clean.tiltCenter, 0.f, 1.f, 0.55f);
 +  clean.tiltWidth = clampf(clean.tiltWidth, 0.f, 1.f, 0.25f);
++  clean.contactStrength = clampf(clean.contactStrength, 0.f, 1.f, 0.5f);
++  clean.contactLength = clampf(clean.contactLength, 0.1f, 4.f, 1.f);
 +  clean.bloomStrength = clampf(clean.bloomStrength, 0.f, 1.f, 0.4f);
 +  clean.bloomThreshold = clampf(clean.bloomThreshold, 0.f, 1.f, 0.6f);
 +  clean.bloomRadius = clampf(clean.bloomRadius, 0.f, 1.f, 0.5f);
@@ -6980,7 +7140,7 @@ index 0000000..9222767
 +  // The 3D-only effects need the scene snapshot to find the UI.
 +  const bool sceneWanted =
 +      (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi) || clean.dof ||
-+      (clean.bloom && clean.bloomStrength > 0.f);
++      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
 +}
 +
@@ -6997,6 +7157,9 @@ index 0000000..9222767
 +  }
 +  ensure_common();
 +  TextureWithSampler result = shown;
++  if (current.contactShadows && current.contactStrength > 0.f) {
++    result = apply_contact(encoder, result, original, scene, current);
++  }
 +  if (current.dof && current.dofStrength > 0.f) {
 +    result = apply_dof(encoder, result, original, scene, current);
 +  }
