@@ -6080,7 +6080,7 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..78954b3
+index 0000000..d1daeb4
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
 @@ -0,0 +1,1724 @@
@@ -6516,7 +6516,7 @@ index 0000000..78954b3
 +    let lin = pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
 +    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - lin) * (vec3<f32>(1.0) - clamp(glow, vec3<f32>(0.0), vec3<f32>(1.0)));
 +    let out = pow(lit, vec3<f32>(1.0 / 2.2));
-+    return vec4<f32>(mix(out, c.rgb, ui_mask(pos.xy)), c.a);
++    return vec4<f32>(mix(c.rgb, out, scene_part(pos.xy)), c.a);
 +}
 +)";
 +
@@ -6723,7 +6723,7 @@ index 0000000..78954b3
 +    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
 +    let lin = pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
 +    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - lin) * (vec3<f32>(1.0) - clamp(rays, vec3<f32>(0.0), vec3<f32>(1.0)));
-+    return vec4<f32>(mix(pow(lit, vec3<f32>(1.0 / 2.2)), c.rgb, ui_mask(pos.xy)), c.a);
++    return vec4<f32>(mix(c.rgb, pow(lit, vec3<f32>(1.0 / 2.2)), scene_part(pos.xy)), c.a);
 +}
 +)";
 +
@@ -7851,10 +7851,10 @@ index 0000000..e716499
 +} // namespace aurora::webgpu::post
 diff --git a/lib/webgpu/post_common.hpp b/lib/webgpu/post_common.hpp
 new file mode 100644
-index 0000000..40c1edc
+index 0000000..db22c99
 --- /dev/null
 +++ b/lib/webgpu/post_common.hpp
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,338 @@
 +#pragma once
 +
 +// LifeKing post-processes (SMAA, sharpening, colour grading, depth of field, bloom, contact
@@ -8155,6 +8155,29 @@ index 0000000..40c1edc
 +    let original = ui_load(ui_original_tex, fp).rgb;
 +    let diff = abs(original - scene_at(fp));
 +    return smoothstep(0.1, 0.3, max(max(diff.r, diff.g), diff.b));
++}
++
++// How much of the 3D scene shows at fp, 0..1, for effects that add light (bloom, sun rays): 1 on
++// the scene, 0 on opaque UI. A see-through box darker than the scene (text boxes) lets through
++// about original / scene of it (Liara 05/12: the rays stopped at the edge of text boxes). Such a
++// box keeps the scene's colours (the three channels are darkened by about the same ratio); opaque
++// UI (a dark logo over the blue sky) does not, and stays as it is.
++fn scene_part(fp: vec2<f32>) -> f32 {
++    let ui = ui_mask(fp);
++    var part = 1.0 - ui;
++    if (ui > 0.0 && ui_u.out_size.z > 0.5) {
++        let o = ui_load(ui_original_tex, fp).rgb;
++        let s = scene_at(fp);
++        let r = clamp(o / max(s, vec3<f32>(0.02)), vec3<f32>(0.0), vec3<f32>(1.0));
++        let hi = max(max(r.r, r.g), r.b);
++        let lo = min(min(r.r, r.g), r.b);
++        let same = 1.0 - smoothstep(0.2, 0.4, (hi - lo) / max(hi, 0.0001));
++        let w = vec3<f32>(0.2126, 0.7152, 0.0722);
++        if (dot(o, w) < dot(s, w)) {
++            part = max(part, dot(r, w) * same);
++        }
++    }
++    return part;
 +}
 +
 +fn fullscreen_vs(id: u32) -> vec4<f32> {
