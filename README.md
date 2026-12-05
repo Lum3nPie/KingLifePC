@@ -64,6 +64,9 @@ in the patches of this branch but not yet in a tagged version. Features marked *
 - **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
   start), SMAA (edge smoothing filter, a port of SMAA 1x "High"; menus and text stay sharp), and SSAO
   with strength, radius and softness. Menus and text are not darkened.
+- **Picture effects (test)** *(in development)*, in F10 > Effects, all off by default:
+  - **Sharpening**: AMD FidelityFX CAS (contrast adaptive sharpening), 0-100 %; menus and text stay
+    as they are unless you choose to sharpen them too.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
   "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.

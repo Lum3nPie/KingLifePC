@@ -1,8 +1,8 @@
 diff --git a/cmake/aurora_core.cmake b/cmake/aurora_core.cmake
-index 0a5178a..47d0370 100644
+index 0a5178a..73e9095 100644
 --- a/cmake/aurora_core.cmake
 +++ b/cmake/aurora_core.cmake
-@@ -87,6 +87,11 @@ if (AURORA_ENABLE_GX)
+@@ -87,6 +87,12 @@ if (AURORA_ENABLE_GX)
      target_compile_definitions(aurora_core PUBLIC AURORA_ENABLE_GX WEBGPU_DAWN)
      target_sources(aurora_core PRIVATE
              lib/webgpu/gpu.cpp
@@ -11,10 +11,11 @@ index 0a5178a..47d0370 100644
 +            lib/webgpu/aa.cpp
 +            lib/webgpu/smaa.cpp
 +            lib/webgpu/shot.cpp
++            lib/webgpu/post.cpp
              lib/webgpu/gpu_cache.cpp
              lib/webgpu/gpu_prof.cpp
              lib/gfx/presentation.cpp
-@@ -97,6 +102,10 @@ if (AURORA_ENABLE_GX)
+@@ -97,6 +103,10 @@ if (AURORA_ENABLE_GX)
          set_source_files_properties(lib/dawn/TracyPlatform.cpp PROPERTIES COMPILE_FLAGS -fno-rtti)
      endif ()
      target_link_libraries(aurora_core PRIVATE dawn::webgpu_dawn)
@@ -38,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..e4d7d75 100644
+index 0f2a02a..067fecc 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,86 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,95 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -118,6 +119,15 @@ index 0f2a02a..e4d7d75 100644
 +  float ssaoSoftness;  // 0..1: blur of the occlusion, the same size in the world (wider up close)
 +} AuroraAaSettings;
 +void aurora_set_aa_settings(const AuroraAaSettings* settings);
++
++// Post effects (LifeKing, lib/webgpu/post.cpp), any graphics API, on the game picture after SSAO
++// and SMAA. Every effect is off at 0 / false; while off, no extra pass runs. The 3D effects leave
++// the game's 2D UI (menus, text) as it is.
++typedef struct {
++  float sharpen;    // contrast adaptive sharpening (AMD CAS), 0..1, 0 = off
++  bool sharpenUi;   // sharpen the menus and text too
++} AuroraPostSettings;
++void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
 +// Screenshots (LifeKing photo mode, lib/webgpu/shot.cpp): the next presented game picture, after
 +// the post-processes and without the F10 overlay, is saved as a PNG (UTF-8 path) on a background
@@ -279,10 +289,10 @@ index 9ea4d3f..2a5b762 100644
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..cd34040 100644
+index d08aa8d..70b9391 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
-@@ -20,7 +20,12 @@
+@@ -20,7 +20,13 @@
  #include "imgui.hpp"
  #include "webgpu/gpu.hpp"
  #include "webgpu/gpu_prof.hpp"
@@ -292,10 +302,11 @@ index d08aa8d..cd34040 100644
  #include "webgpu/metalfx.hpp"
 +#include "webgpu/aa.hpp"
 +#include "webgpu/shot.hpp"
++#include "webgpu/post.hpp"
  #include <webgpu/webgpu_cpp.h>
  #endif
  
-@@ -437,6 +442,7 @@ const AuroraEvent* update() noexcept {
+@@ -437,6 +443,7 @@ const AuroraEvent* update() noexcept {
      g_initialFrame = false;
      gamepad::initialize();
    }
@@ -303,7 +314,7 @@ index d08aa8d..cd34040 100644
    const auto* events = window::poll_events();
    gamepad::update();
    return events;
-@@ -506,6 +512,8 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -506,6 +513,8 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
      presentSource.format = displayCopy->format;
    }
    gx::g_gxState.displayCopyProduced = false;
@@ -312,7 +323,7 @@ index d08aa8d..cd34040 100644
    const auto surfaceWidth = webgpu::g_graphicsConfig.surfaceConfiguration.width;
    const auto surfaceHeight = webgpu::g_graphicsConfig.surfaceConfiguration.height;
    float presentAspect = 0.f;
-@@ -530,7 +538,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -530,7 +539,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
    const float brightness = video::brightness();
    const bool metalfxEnabled = g_metalfxRequested.load();
    gfx::end_frame([black, brightness, metalfxEnabled, rmlBindGroup = std::move(rmlBindGroup), rmlOverlay, viewport, presentSource,
@@ -321,7 +332,7 @@ index d08aa8d..cd34040 100644
                    imguiDrawData = std::move(imguiDrawData)](
                       wgpu::CommandEncoder& encoder, std::vector<gfx::AfterSubmitCallback> afterSubmitCallbacks,
                       const gfx::InterpolationReplay& replay) {
-@@ -548,12 +556,19 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -548,12 +557,19 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
        wgpu::Texture currentTexture;
        wgpu::TextureView currentView;
@@ -342,7 +353,7 @@ index d08aa8d..cd34040 100644
            ZoneScopedN("Acquire texture");
            wgpu::SurfaceTexture surfaceTexture;
            const uint64_t acquireStart = gfx::presentation::now_nanos();
-@@ -568,17 +583,36 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -568,17 +584,38 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          }
        }
  
@@ -370,7 +381,9 @@ index d08aa8d..cd34040 100644
 +          // LifeKing cel shading, on the game picture at its render size (off: presentSource itself).
 +          const auto celShaded = webgpu::cel::apply(encoder, presentSource, celScene);
 +          // LifeKing SSAO and SMAA, after cel shading (lib/webgpu/aa.hpp; off: celShaded itself).
-+          const auto celSource = webgpu::aa::apply(encoder, celShaded, presentSource, celScene);
++          const auto aaSource = webgpu::aa::apply(encoder, celShaded, presentSource, celScene);
++          // LifeKing post effects (sharpening...; lib/webgpu/post.hpp; off: aaSource itself).
++          const auto celSource = webgpu::post::apply(encoder, aaSource, presentSource, celScene);
 +          // LifeKing screenshots (photo mode): the game picture as it is now.
 +          if (finalPresent) {
 +            webgpu::shot::encode(encoder, celSource);
@@ -382,7 +395,7 @@ index d08aa8d..cd34040 100644
              presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
            }
          }
-@@ -586,7 +620,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -586,7 +623,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          {
            const std::array attachments{
                wgpu::RenderPassColorAttachment{
@@ -391,7 +404,7 @@ index d08aa8d..cd34040 100644
                    .loadOp = wgpu::LoadOp::Clear,
                    .storeOp = wgpu::StoreOp::Store,
                },
-@@ -625,6 +659,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -625,6 +662,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            pass.End();
          }
@@ -401,7 +414,7 @@ index d08aa8d..cd34040 100644
  
          {
            const std::array attachments{
-@@ -648,6 +685,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -648,6 +688,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
            imgui::render(pass, imguiDrawData);
            pass.End();
          }
@@ -411,7 +424,7 @@ index d08aa8d..cd34040 100644
        } else if (show) {
          Log.info("Skipping present; window not presentable");
        }
-@@ -661,6 +701,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -661,6 +704,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          ZoneScopedN("Queue Submit");
          g_queue.Submit(1, &buffer);
        }
@@ -421,7 +434,7 @@ index d08aa8d..cd34040 100644
  
        if (g_metalfxPendingOutput) {
          if (!g_metalfxPendingOutput->end_output()) metalfx_failed(g_metalfxPendingOutput->error());
-@@ -677,7 +720,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -677,7 +723,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            if (window::is_presentable()) {
              const uint64_t presentStart = gfx::presentation::now_nanos();
@@ -434,7 +447,7 @@ index d08aa8d..cd34040 100644
              surfaceWaitNanos += gfx::presentation::now_nanos() - presentStart;
            }
          }
-@@ -688,6 +735,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -688,6 +738,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          if (status) {
            gfx::after_present();
            gfx::presentation::record_present(false);
@@ -447,7 +460,7 @@ index d08aa8d..cd34040 100644
          } else {
            Log.warn("Surface present failed");
            webgpu::release_surface();
-@@ -791,6 +844,21 @@ void end_frame() noexcept {
+@@ -791,6 +847,21 @@ void end_frame() noexcept {
  } // namespace
  } // namespace aurora
  
@@ -4715,21 +4728,22 @@ index 0000000..3c83335
 +
 +} // namespace aurora::webgpu::cel
 diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
-index 6f4caab..37d970d 100644
+index 6f4caab..278aff0 100644
 --- a/lib/webgpu/gpu.cpp
 +++ b/lib/webgpu/gpu.cpp
-@@ -25,6 +25,10 @@
+@@ -25,6 +25,11 @@
  #include "../internal.hpp"
  #include "../window.hpp"
  #include "gpu_prof.hpp"
 +#include "hdr.hpp"
 +#include "aa.hpp"
 +#include "shot.hpp"
++#include "post.hpp"
 +#include "cel.hpp"
  
  #ifdef WEBGPU_DAWN
  #include "../dawn/TracyPlatform.hpp"
-@@ -42,6 +46,13 @@ wgpu::Surface g_surface;
+@@ -42,6 +47,13 @@ wgpu::Surface g_surface;
  wgpu::BackendType g_backendType;
  GraphicsConfig g_graphicsConfig;
  TextureWithSampler g_frameBuffer;
@@ -4743,7 +4757,7 @@ index 6f4caab..37d970d 100644
  TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  TextureWithSampler g_normalBuffer;
-@@ -769,11 +780,17 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
+@@ -769,11 +781,17 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
  
  static uint32_t g_maxTextureDimension2D = 0;
  
@@ -4762,7 +4776,7 @@ index 6f4caab..37d970d 100644
    g_surface = {};
    return true;
  }
-@@ -809,6 +826,7 @@ static bool create_surface() {
+@@ -809,6 +827,7 @@ static bool create_surface() {
    }
    window::SurfaceLock surfaceLock;
    g_surface = create_window_surface(g_instance, window, "Surface");
@@ -4770,7 +4784,7 @@ index 6f4caab..37d970d 100644
    if (!g_surface) {
      Log.error("Failed to create surface");
      return false;
-@@ -985,6 +1003,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -985,6 +1004,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
        requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryIOSurface);
        requiredFeatures.push_back(wgpu::FeatureName::SharedFenceMTLSharedEvent);
      }
@@ -4784,7 +4798,7 @@ index 6f4caab..37d970d 100644
  
      g_hasCoreFeatures = false;
      g_bcTexturesSupported = false;
-@@ -1155,6 +1180,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+@@ -1155,6 +1181,11 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
  void shutdown() {
    g_initialized = false;
    gfx::gpu_synchronize();
@@ -4792,10 +4806,11 @@ index 6f4caab..37d970d 100644
 +  cel::shutdown();
 +  aa::shutdown();
 +  shot::shutdown();
++  post::shutdown();
    gpu_prof::shutdown();
    g_CopyBindGroupLayout = {};
    g_CopyPipeline = {};
-@@ -1180,6 +1209,7 @@ void shutdown() {
+@@ -1180,6 +1211,7 @@ void shutdown() {
  
  void release_surface() noexcept {
    gfx::gpu_synchronize();
@@ -4803,7 +4818,7 @@ index 6f4caab..37d970d 100644
    bool released = false;
    {
      window::SurfaceLock surfaceLock;
-@@ -1215,13 +1245,36 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -1215,13 +1247,36 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
      Log.info("Using present mode {}", magic_enum::enum_name(presentMode));
      g_graphicsConfig.surfaceConfiguration.presentMode = presentMode;
    }
@@ -4843,7 +4858,7 @@ index 6f4caab..37d970d 100644
    g_frameBufferResolved = create_render_texture(width, height, false);
    g_depthBuffer = create_depth_texture(width, height);
    if (g_graphicsConfig.normalBuffer) {
-@@ -1236,6 +1289,7 @@ bool refresh_surface(bool recreate) {
+@@ -1236,6 +1291,7 @@ bool refresh_surface(bool recreate) {
      return false;
    }
    if (!window::is_presentable()) {
@@ -6013,6 +6028,229 @@ index 0000000..d9a16d5
 +AuroraHdrDisplayInfo display_info() noexcept;
 +
 +} // namespace aurora::webgpu::hdr
+diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
+new file mode 100644
+index 0000000..18509ff
+--- /dev/null
++++ b/lib/webgpu/post.cpp
+@@ -0,0 +1,186 @@
++// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
++// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
++//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
++// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
++
++#include "post.hpp"
++#include "post_common.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <mutex>
++
++namespace aurora::webgpu::post {
++namespace {
++Module Log("aurora::post");
++
++std::mutex g_settingsMutex;
++AuroraPostSettings g_settings{};
++
++// ---------------------------------------------------------------------------------------------
++// Sharpening: CAS (AMD FidelityFX, MIT licence, (c) Advanced Micro Devices), as in ffx_cas.h
++// CasFilter with no scaling: per channel, the 3x3 minimum and maximum give how much room the pixel
++// has before it clips; the cross neighbours get a negative weight scaled by that room, so flat and
++// already sharp areas change little and soft edges get crisper without halos.
++struct SharpenUniforms {
++  float params[4];  // peak (-1 / lerp(8, 5, sharpness)), amount 0..1, unused x2
++};
++static_assert(sizeof(SharpenUniforms) == 16);
++
++constexpr std::string_view kSharpenShader = R"(
++struct SharpenUniforms { params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: SharpenUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    return fullscreen_vs(id);
++}
++
++fn px(p: vec2<i32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(color_tex));
++    return textureLoad(color_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let p = vec2<i32>(floor(pos.xy));
++    let center = textureLoad(color_tex, p, 0);
++    //  a b c
++    //  d e f
++    //  g h i
++    let a = px(p + vec2<i32>(-1, -1));
++    let b = px(p + vec2<i32>(0, -1));
++    let c = px(p + vec2<i32>(1, -1));
++    let d = px(p + vec2<i32>(-1, 0));
++    let e = center.rgb;
++    let f = px(p + vec2<i32>(1, 0));
++    let g = px(p + vec2<i32>(-1, 1));
++    let h = px(p + vec2<i32>(0, 1));
++    let i = px(p + vec2<i32>(1, 1));
++    // Soft min and max: the cross plus the whole 3x3 (as in CAS).
++    var mn = min(min(min(d, e), min(f, b)), h);
++    let mn2 = min(min(min(mn, a), min(c, g)), i);
++    mn = mn + mn2;
++    var mx = max(max(max(d, e), max(f, b)), h);
++    let mx2 = max(max(max(mx, a), max(c, g)), i);
++    mx = mx + mx2;
++    // Room to grow before clipping, in 0..1, shaped by a square root.
++    let amp = sqrt(clamp(min(mn, vec3<f32>(2.0) - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
++    let w = amp * u.params.x;
++    let sharp = clamp((b * w + d * w + f * w + h * w + e) / (vec3<f32>(1.0) + 4.0 * w), vec3<f32>(0.0), vec3<f32>(1.0));
++    // UI (menus, text) as it is, unless the player asked to sharpen it too (params.y < 0).
++    var keep = 0.0;
++    if (u.params.z < 0.5) {
++        keep = ui_mask(pos.xy);
++    }
++    let result = mix(e, sharp, u.params.y * (1.0 - keep));
++    return vec4<f32>(result, center.a);
++}
++)";
++
++struct State {
++  wgpu::Buffer uiUniforms;
++  // Sharpening
++  wgpu::BindGroupLayout sharpenLayout;
++  wgpu::RenderPipeline sharpenPipeline;
++  wgpu::TextureFormat sharpenFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer sharpenUniforms;
++  Target sharpenOutput;
++  bool loggedSharpen = false;
++};
++State g_state;
++
++void ensure_common() {
++  auto& s = g_state;
++  if (!s.uiUniforms) {
++    s.uiUniforms = make_uniforms("Post UI uniforms", sizeof(UiUniforms));
++  }
++}
++
++TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                                 const AuroraPostSettings& current) {
++  auto& s = g_state;
++  if (!s.sharpenLayout) {
++    const auto ui = ui_layout_entries();
++    s.sharpenLayout =
++        make_layout("Sharpen layout", std::array{uniform_entry(0), texture_entry(1), ui[0], ui[1], ui[2]});
++    s.sharpenUniforms = make_uniforms("Sharpen uniforms", sizeof(SharpenUniforms));
++  }
++  if (!s.sharpenPipeline || s.sharpenFormat != shown.format) {
++    s.sharpenPipeline = make_pipeline("Sharpen pipeline", with_ui(kSharpenShader), s.sharpenLayout, shown.format);
++    s.sharpenFormat = shown.format;
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  s.sharpenOutput.ensure("Sharpen output", w, h, shown.format);
++  if (!s.loggedSharpen) {
++    s.loggedSharpen = true;
++    Log.info("Sharpening on: picture {}x{}, amount {}", w, h, current.sharpen);
++  }
++  // CAS: sharpness 0..1 maps the peak weight from -1/8 to -1/5. The amount fades the result in from
++  // the picture, so low values are gentler than CAS at sharpness 0.
++  const float sharpness = std::clamp(current.sharpen, 0.f, 1.f);
++  const SharpenUniforms uniforms{
++      .params = {-1.f / (8.f + (5.f - 8.f) * sharpness), std::min(1.f, sharpness * 2.f + 0.25f),
++                 current.sharpenUi ? 1.f : 0.f, 0.f},
++  };
++  g_queue.WriteBuffer(s.sharpenUniforms, 0, &uniforms, sizeof(uniforms));
++  // No scene (2D screens): leave them as they are unless the UI is sharpened too.
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.uiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.uiUniforms, original, scene);
++  draw_fullscreen(encoder, "Sharpen pass", s.sharpenOutput.view, s.sharpenPipeline,
++                  make_bind_group("Sharpen bind group", s.sharpenLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.sharpenUniforms,
++                                                           .size = sizeof(SharpenUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  return s.sharpenOutput.as_source(shown.sampler);
++}
++} // namespace
++
++void set_settings(const AuroraPostSettings& value) noexcept {
++  AuroraPostSettings clean = value;
++  clean.sharpen = std::isfinite(clean.sharpen) ? std::clamp(clean.sharpen, 0.f, 1.f) : 0.f;
++  {
++    std::lock_guard lock(g_settingsMutex);
++    g_settings = clean;
++  }
++  // The 3D-only effects need the scene snapshot to find the UI.
++  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, clean.sharpen > 0.f && !clean.sharpenUi);
++}
++
++AuroraPostSettings settings() noexcept {
++  std::lock_guard lock(g_settingsMutex);
++  return g_settings;
++}
++
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept {
++  const AuroraPostSettings current = settings();
++  if (!shown.view || shown.size.width < 4 || shown.size.height < 4 || !original.view) {
++    return shown;
++  }
++  ensure_common();
++  TextureWithSampler result = shown;
++  if (current.sharpen > 0.f) {
++    result = apply_sharpen(encoder, result, original, scene, current);
++  }
++  return result;
++}
++
++void shutdown() noexcept { g_state = {}; }
++
++} // namespace aurora::webgpu::post
++
++void aurora_set_post_settings(const AuroraPostSettings* settings) {
++  if (settings != nullptr) {
++    aurora::webgpu::post::set_settings(*settings);
++  }
++}
+diff --git a/lib/webgpu/post.hpp b/lib/webgpu/post.hpp
+new file mode 100644
+index 0000000..a7e0f0d
+--- /dev/null
++++ b/lib/webgpu/post.hpp
+@@ -0,0 +1,25 @@
++#pragma once
++
++// LifeKing post effects (lib/webgpu/post.cpp): sharpening and the other picture effects, after
++// SMAA and before the picture is scaled to the window.
++
++#include <aurora/aurora.h>
++
++#include "gpu.hpp"
++#include "../gx/cel_scene.hpp"
++
++#include <webgpu/webgpu_cpp.h>
++
++namespace aurora::webgpu::post {
++
++void set_settings(const AuroraPostSettings& settings) noexcept;
++AuroraPostSettings settings() noexcept;
++
++// Render worker, per present. shown: the picture so far; original: the display copy before any
++// post-process (to find the UI). Returns shown itself when every effect is off.
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept;
++
++void shutdown() noexcept;
++
++} // namespace aurora::webgpu::post
 diff --git a/lib/webgpu/post_common.hpp b/lib/webgpu/post_common.hpp
 new file mode 100644
 index 0000000..40c1edc
