@@ -6080,10 +6080,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..2fff396
+index 0000000..7eb6759
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1629 @@
+@@ -0,0 +1,1721 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6540,6 +6540,7 @@ index 0000000..2fff396
 +@group(0) @binding(0) var<uniform> u: ContactUniforms;
 +@group(0) @binding(1) var color_tex: texture_2d<f32>;
 +@group(0) @binding(2) var depth_tex: texture_2d<f32>;
++@group(0) @binding(3) var fit_tex: texture_2d<f32>;
 +
 +@vertex
 +fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
@@ -6564,6 +6565,26 @@ index 0000000..2fff396
 +@fragment
 +fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 +    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
++    // The UI, also see-through panels (Liara 05/12: the shadows showed through the name entry
++    // panel): a fade of the whole picture is fitted first (original = scene * k + b, fit pass),
++    // then any pixel that differs from the (faded) scene by more than a little is UI.
++    let fit = textureLoad(fit_tex, vec2<i32>(0, 0), 0);
++    var fk = fit.x;
++    var fb = fit.yzw;
++    let plain = fk > 0.985 && max(max(abs(fb.r), abs(fb.g)), abs(fb.b)) < 0.015;
++    if (plain) {
++        fk = 1.0;
++        fb = vec3<f32>(0.0);
++    }
++    if (fk < 0.02 || ui_u.out_size.z < 0.5) {
++        return c;
++    }
++    let scene = scene_at(pos.xy);
++    let diff = abs(ui_load(ui_original_tex, pos.xy).rgb - clamp(scene * fk + fb, vec3<f32>(0.0), vec3<f32>(1.0)));
++    let ui = smoothstep(0.03, 0.08, max(max(diff.r, diff.g), diff.b));
++    if (ui >= 1.0) {
++        return c;
++    }
 +    let sp = ui_u.rect.xy + pos.xy / ui_u.out_size.xy * ui_u.rect.zw;
 +    let raw = raw_at(sp);
 +    if (raw <= 0.000001 || raw >= 0.999999) {
@@ -6599,8 +6620,12 @@ index 0000000..2fff396
 +    }
 +    // Fades out far away (the game's shadow map covers that) and on the UI.
 +    let fade = 1.0 - smoothstep(40.0, 80.0, dist);
-+    let k = shadow * u.proj1.w * fade * (1.0 - ui_mask(pos.xy));
-+    return vec4<f32>(c.rgb * (1.0 - 0.6 * k), c.a);
++    let amount = 0.6 * shadow * u.proj1.w * fade * (1.0 - ui);
++    if (plain) {
++        return vec4<f32>(c.rgb * (1.0 - amount), c.a);
++    }
++    // In a fade, only the scene part of the pixel is darkened: (scene * shadow) * k + b.
++    return vec4<f32>(max(c.rgb - scene * fk * amount, vec3<f32>(0.0)), c.a);
 +}
 +)";
 +
@@ -6874,6 +6899,61 @@ index 0000000..2fff396
 +}
 +)";
 +
++// The fade of this frame, once (1x1 target): original = scene * k + b fitted on 16 points of the
++// picture, a second time without the points far from the first fit (the UI covers a few of them).
++// The same fit as the SSAO pass (aa.cpp kFitShader). Output (k, b).
++constexpr std::string_view kFadeFitShader = R"(
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++fn fit_luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    var k = 1.0;
++    var b = vec3<f32>(0.0);
++    for (var fit_pass = 0; fit_pass < 2; fit_pass++) {
++        var n = 0.0;
++        var ss = vec3<f32>(0.0);
++        var sh = vec3<f32>(0.0);
++        var sss = 0.0;
++        var ssh = 0.0;
++        for (var i = 0; i < 16; i++) {
++            let q = (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) * 0.25 * ui_u.out_size.xy;
++            let s = scene_at(q);
++            let h = ui_load(ui_original_tex, q).rgb;
++            var keep = true;
++            if (fit_pass == 1) {
++                let r = abs(h - (s * k + b));
++                keep = max(max(r.r, r.g), r.b) < 0.06;
++            }
++            if (keep) {
++                n += 1.0;
++                ss += s;
++                sh += h;
++                sss += fit_luma(s) * fit_luma(s);
++                ssh += fit_luma(s) * fit_luma(h);
++            }
++        }
++        if (n < 6.0) {
++            k = 1.0;
++            b = vec3<f32>(0.0);
++            break;
++        }
++        let ms = ss / n;
++        let mh = sh / n;
++        let var_s = sss / n - fit_luma(ms) * fit_luma(ms);
++        if (var_s > 0.0004) {
++            k = clamp((ssh / n - fit_luma(ms) * fit_luma(mh)) / var_s, 0.0, 1.0);
++        } else {
++            k = 1.0;
++        }
++        b = mh - ms * k;
++    }
++    return vec4<f32>(k, b);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6937,6 +7017,9 @@ index 0000000..2fff396
 +  wgpu::Buffer contactUniforms;
 +  wgpu::Buffer contactUiUniforms;
 +  Target contactOutput;
++  wgpu::BindGroupLayout fadeFitLayout;
++  wgpu::RenderPipeline fadeFitPipeline;
++  Target fadeFit;
 +  bool loggedContact = false;
 +  // Sun rays
 +  wgpu::BindGroupLayout raysMaskLayout;
@@ -7334,7 +7417,12 @@ index 0000000..2fff396
 +  if (!s.contactLayout) {
 +    const auto ui = ui_layout_entries();
 +    s.contactLayout = make_layout("Contact shadows layout", std::array{uniform_entry(0), texture_entry(1),
-+                                                                      texture_entry(2), ui[0], ui[1], ui[2]});
++                                                                      texture_entry(2), texture_entry(3), ui[0],
++                                                                      ui[1], ui[2]});
++    s.fadeFitLayout = make_layout("Fade fit layout", std::array{ui[0], ui[1], ui[2]});
++    s.fadeFitPipeline =
++        make_pipeline("Fade fit pipeline", with_ui(kFadeFitShader), s.fadeFitLayout, wgpu::TextureFormat::RGBA16Float);
++    s.fadeFit.ensure("Fade fit", 1, 1, wgpu::TextureFormat::RGBA16Float);
 +    s.contactUniforms = make_uniforms("Contact shadows uniforms", sizeof(ContactUniforms));
 +    s.contactUiUniforms = make_uniforms("Contact shadows UI uniforms", sizeof(UiUniforms));
 +  }
@@ -7364,6 +7452,9 @@ index 0000000..2fff396
 +  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
 +  g_queue.WriteBuffer(s.contactUiUniforms, 0, &ui, sizeof(ui));
 +  const auto uiEntries = ui_bind_entries(s.contactUiUniforms, original, scene);
++  draw_fullscreen(encoder, "Fade fit pass", s.fadeFit.view, s.fadeFitPipeline,
++                  make_bind_group("Fade fit bind group", s.fadeFitLayout,
++                                  std::array{uiEntries[0], uiEntries[1], uiEntries[2]}));
 +  draw_fullscreen(encoder, "Contact shadows pass", s.contactOutput.view, s.contactPipeline,
 +                  make_bind_group("Contact shadows bind group", s.contactLayout,
 +                                  std::array{
@@ -7371,6 +7462,7 @@ index 0000000..2fff396
 +                                                           .size = sizeof(ContactUniforms)},
 +                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
 +                                      wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
++                                      wgpu::BindGroupEntry{.binding = 3, .textureView = s.fadeFit.view},
 +                                      uiEntries[0],
 +                                      uiEntries[1],
 +                                      uiEntries[2],
