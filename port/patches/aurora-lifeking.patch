@@ -3212,10 +3212,10 @@ index 7647439..597c886 100644
    if (!handle) {
 diff --git a/lib/webgpu/aa.cpp b/lib/webgpu/aa.cpp
 new file mode 100644
-index 0000000..68f370e
+index 0000000..da908c7
 --- /dev/null
 +++ b/lib/webgpu/aa.cpp
-@@ -0,0 +1,992 @@
+@@ -0,0 +1,994 @@
 +#include "aa.hpp"
 +#include "cel.hpp"
 +#include "smaa.hpp"
@@ -3426,7 +3426,9 @@ index 0000000..68f370e
 +    // Liara 05/12: the feet got a large dark patch at radius 1, none at 0.5. A character (marked
 +    // in the normal buffer) hides a sample only within its own smaller radius; the world keeps the
 +    // radius set. Each sample is also taken at that smaller radius for the characters.
-+    let marks = u.marks.x > 0.5;
++    // Only for a pixel of the world (the ground under the feet): a character itself (a face) keeps
++    // the occlusion it had (Liara 05/12: faces got a dotted pattern with the short samples).
++    let marks = u.marks.x > 0.5 && !is_character((vec2<f32>(p) + 0.5) * u.proj1.w);
 +    let char_radius = min(radius, u.marks.y);
 +    let char_bias = 0.03 * char_radius + 0.002 * (-P.z);
 +    var occlusion = 0.0;
@@ -6305,10 +6307,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..c3434b5
+index 0000000..b29dae3
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1778 @@
+@@ -0,0 +1,1784 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6833,6 +6835,12 @@ index 0000000..c3434b5
 +    // Liara 05/12: a character (feet, legs) casts only a short shadow, as with Length 10 (0.1
 +    // world units): the long march skips character pixels, a short march takes everything.
 +    let marks = u.sun.w > 0.5;
++    // A character itself gets no contact shadow (Liara 05/12: faces had a dark dotted pattern from
++    // their own hat and hair; a hat or a bow is a rigid part, drawn like the world, so it cannot be
++    // told apart). The game lights the characters itself.
++    if (marks && is_character(sp)) {
++        return c;
++    }
 +    var shadow = 0.0;
 +    for (var i = 0; i < 16; i++) {
 +        let t = (f32(i) + noise) / 16.0;
