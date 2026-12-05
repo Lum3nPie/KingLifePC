@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..9295817 100644
+index 0f2a02a..936d611 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,127 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,128 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -158,6 +158,7 @@ index 0f2a02a..9295817 100644
 +  bool sunRays;             // light shafts from the bright sky, towards the sun
 +  float sunRaysStrength;    // 0..1
 +  float sunRaysLength;      // 0..1
++  bool photoHideUi;         // photo mode: show the 3D scene without the game's menus and text
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -321,7 +322,7 @@ index 9ea4d3f..2a5b762 100644
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..70b9391 100644
+index d08aa8d..b8c6b13 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
 @@ -20,7 +20,13 @@
@@ -385,7 +386,7 @@ index d08aa8d..70b9391 100644
            ZoneScopedN("Acquire texture");
            wgpu::SurfaceTexture surfaceTexture;
            const uint64_t acquireStart = gfx::presentation::now_nanos();
-@@ -568,17 +584,38 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -568,17 +584,40 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          }
        }
  
@@ -411,11 +412,13 @@ index d08aa8d..70b9391 100644
          } else {
 -          presentBindGroup = upscale_presentation(encoder, presentSource, viewport, metalfxEnabled);
 +          // LifeKing cel shading, on the game picture at its render size (off: presentSource itself).
-+          const auto celShaded = webgpu::cel::apply(encoder, presentSource, celScene);
++          // LifeKing photo mode: the 3D scene without the game's UI (off: presentSource itself).
++          const auto gameSource = webgpu::post::photo_source(encoder, presentSource, celScene);
++          const auto celShaded = webgpu::cel::apply(encoder, gameSource, celScene);
 +          // LifeKing SSAO and SMAA, after cel shading (lib/webgpu/aa.hpp; off: celShaded itself).
-+          const auto aaSource = webgpu::aa::apply(encoder, celShaded, presentSource, celScene);
++          const auto aaSource = webgpu::aa::apply(encoder, celShaded, gameSource, celScene);
 +          // LifeKing post effects (sharpening...; lib/webgpu/post.hpp; off: aaSource itself).
-+          const auto celSource = webgpu::post::apply(encoder, aaSource, presentSource, celScene);
++          const auto celSource = webgpu::post::apply(encoder, aaSource, gameSource, celScene);
 +          // LifeKing screenshots (photo mode): the game picture as it is now.
 +          if (finalPresent) {
 +            webgpu::shot::encode(encoder, celSource);
@@ -427,7 +430,7 @@ index d08aa8d..70b9391 100644
              presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
            }
          }
-@@ -586,7 +623,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -586,7 +625,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          {
            const std::array attachments{
                wgpu::RenderPassColorAttachment{
@@ -436,7 +439,7 @@ index d08aa8d..70b9391 100644
                    .loadOp = wgpu::LoadOp::Clear,
                    .storeOp = wgpu::StoreOp::Store,
                },
-@@ -625,6 +662,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -625,6 +664,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            pass.End();
          }
@@ -446,7 +449,7 @@ index d08aa8d..70b9391 100644
  
          {
            const std::array attachments{
-@@ -648,6 +688,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -648,6 +690,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
            imgui::render(pass, imguiDrawData);
            pass.End();
          }
@@ -456,7 +459,7 @@ index d08aa8d..70b9391 100644
        } else if (show) {
          Log.info("Skipping present; window not presentable");
        }
-@@ -661,6 +704,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -661,6 +706,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          ZoneScopedN("Queue Submit");
          g_queue.Submit(1, &buffer);
        }
@@ -466,7 +469,7 @@ index d08aa8d..70b9391 100644
  
        if (g_metalfxPendingOutput) {
          if (!g_metalfxPendingOutput->end_output()) metalfx_failed(g_metalfxPendingOutput->error());
-@@ -677,7 +723,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -677,7 +725,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            if (window::is_presentable()) {
              const uint64_t presentStart = gfx::presentation::now_nanos();
@@ -479,7 +482,7 @@ index d08aa8d..70b9391 100644
              surfaceWaitNanos += gfx::presentation::now_nanos() - presentStart;
            }
          }
-@@ -688,6 +738,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -688,6 +740,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          if (status) {
            gfx::after_present();
            gfx::presentation::record_present(false);
@@ -492,7 +495,7 @@ index d08aa8d..70b9391 100644
          } else {
            Log.warn("Surface present failed");
            webgpu::release_surface();
-@@ -791,6 +847,21 @@ void end_frame() noexcept {
+@@ -791,6 +849,21 @@ void end_frame() noexcept {
  } // namespace
  } // namespace aurora
  
@@ -6068,10 +6071,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..c395877
+index 0000000..7b4094a
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1341 @@
+@@ -0,0 +1,1390 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6685,6 +6688,18 @@ index 0000000..c395877
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// Photo mode: the scene snapshot in place of the display copy (copy filter applied as the game's).
++constexpr std::string_view kPhotoShader = R"(
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    return vec4<f32>(scene_at(pos.xy), 1.0);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6763,6 +6778,12 @@ index 0000000..c395877
 +  Target raysBlur;
 +  Target raysOutput;
 +  bool loggedRays = false;
++  // Photo mode
++  wgpu::BindGroupLayout photoLayout;
++  wgpu::RenderPipeline photoPipeline;
++  wgpu::TextureFormat photoFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer photoUiUniforms;
++  Target photoOutput;
 +};
 +State g_state;
 +
@@ -7368,6 +7389,7 @@ index 0000000..c395877
 +      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f) ||
 +      (clean.sunRays && clean.sunRaysStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
++  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserPhoto, clean.photoHideUi);
 +}
 +
 +AuroraPostSettings settings() noexcept {
@@ -7404,6 +7426,36 @@ index 0000000..c395877
 +  return result;
 +}
 +
++TextureWithSampler photo_source(const wgpu::CommandEncoder& encoder, const TextureWithSampler& original,
++                                const gx::cel_scene::SceneFrame& scene) noexcept {
++  const AuroraPostSettings current = settings();
++  if (!current.photoHideUi || !scene.valid || !scene.color || !original.view || original.size.width < 4 ||
++      original.size.height < 4) {
++    return original;
++  }
++  ensure_common();
++  auto& s = g_state;
++  if (!s.photoLayout) {
++    const auto ui = ui_layout_entries();
++    s.photoLayout = make_layout("Photo layout", std::array{ui[0], ui[1], ui[2]});
++    s.photoUiUniforms = make_uniforms("Photo UI uniforms", sizeof(UiUniforms));
++  }
++  if (!s.photoPipeline || s.photoFormat != original.format) {
++    s.photoPipeline = make_pipeline("Photo pipeline", with_ui(kPhotoShader), s.photoLayout, original.format);
++    s.photoFormat = original.format;
++  }
++  const uint32_t w = original.size.width;
++  const uint32_t h = original.size.height;
++  s.photoOutput.ensure("Photo output", w, h, original.format);
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.photoUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.photoUiUniforms, original, scene);
++  draw_fullscreen(encoder, "Photo pass", s.photoOutput.view, s.photoPipeline,
++                  make_bind_group("Photo bind group", s.photoLayout,
++                                  std::array{uiEntries[0], uiEntries[1], uiEntries[2]}));
++  return s.photoOutput.as_source(original.sampler);
++}
++
 +void shutdown() noexcept { g_state = {}; }
 +
 +} // namespace aurora::webgpu::post
@@ -7415,10 +7467,10 @@ index 0000000..c395877
 +}
 diff --git a/lib/webgpu/post.hpp b/lib/webgpu/post.hpp
 new file mode 100644
-index 0000000..a7e0f0d
+index 0000000..9162af8
 --- /dev/null
 +++ b/lib/webgpu/post.hpp
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,30 @@
 +#pragma once
 +
 +// LifeKing post effects (lib/webgpu/post.cpp): sharpening and the other picture effects, after
@@ -7440,6 +7492,11 @@ index 0000000..a7e0f0d
 +// post-process (to find the UI). Returns shown itself when every effect is off.
 +TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept;
++
++// Photo mode with the UI hidden: the scene snapshot at the display copy's size (the picture before
++// the game drew its menus and text). Otherwise, or without a snapshot: original itself.
++TextureWithSampler photo_source(const wgpu::CommandEncoder& encoder, const TextureWithSampler& original,
++                                const gx::cel_scene::SceneFrame& scene) noexcept;
 +
 +void shutdown() noexcept;
 +

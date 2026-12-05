@@ -80,6 +80,10 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   - **Contact shadows**: small sharp shadows from the sun where the game's own shadows miss them (feet,
     objects on tables, corners, door niches). Strength and length.
   - **Sun rays**: shafts of light from the bright sky, from the side of the sun (strength, length).
+- **Photo mode (test)** *(in development)*: **F12** hides the game's menus and text and blocks the game
+  controls (a small panel shows the options; Esc or F12 leaves). **F11** saves the picture, with every
+  effect and without the F10 menu or the panel, as a PNG in the `screenshots` folder next to
+  `Config.toml`. The game is not paused.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
   "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.
