@@ -1652,10 +1652,10 @@ index e99514d..730f6c0 100644
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
 new file mode 100644
-index 0000000..0dbb0f9
+index 0000000..5830ee6
 --- /dev/null
 +++ b/lib/gx/cel_scene.cpp
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,191 @@
 +#include "cel_scene.hpp"
 +
 +#include "gx.hpp"
@@ -1671,7 +1671,7 @@ index 0000000..0dbb0f9
 +std::atomic_bool g_celWanted = false;
 +std::atomic_bool g_aoWanted = false;
 +std::atomic_uint32_t g_postWanted = 0;
-+std::atomic_bool g_normalsWanted = false;
++std::atomic_uint32_t g_normalsWanted = 0;
 +bool enabled() noexcept {
 +  return g_celWanted.load(std::memory_order_relaxed) || g_aoWanted.load(std::memory_order_relaxed) ||
 +         g_postWanted.load(std::memory_order_relaxed) != 0;
@@ -1701,7 +1701,7 @@ index 0000000..0dbb0f9
 +void snapshot() noexcept {
 +  g_sawPerspective = false;
 +  gfx::ResolvedTargets targets;
-+  const bool normals = !g_inCopyChain && g_normalsWanted.load(std::memory_order_relaxed);
++  const bool normals = !g_inCopyChain && g_normalsWanted.load(std::memory_order_relaxed) != 0;
 +  if (!gfx::resolve_pass_recorded({.color = true, .depth = !g_inCopyChain, .normal = normals}, targets) ||
 +      !targets.color) {
 +    g_current = {};
@@ -1741,7 +1741,13 @@ index 0000000..0dbb0f9
 +    g_postWanted.fetch_and(~user, std::memory_order_relaxed);
 +  }
 +}
-+void set_normals_wanted(bool wanted) noexcept { g_normalsWanted.store(wanted, std::memory_order_relaxed); }
++void set_normals_wanted(uint32_t user, bool wanted) noexcept {
++  if (wanted) {
++    g_normalsWanted.fetch_or(user, std::memory_order_relaxed);
++  } else {
++    g_normalsWanted.fetch_and(~user, std::memory_order_relaxed);
++  }
++}
 +bool cel_enabled() noexcept { return g_celWanted.load(std::memory_order_relaxed); }
 +
 +void note_sky_sun(float x, float y, float z) noexcept {
@@ -1843,10 +1849,10 @@ index 0000000..0dbb0f9
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/cel_scene.hpp b/lib/gx/cel_scene.hpp
 new file mode 100644
-index 0000000..dcf9398
+index 0000000..b062d47
 --- /dev/null
 +++ b/lib/gx/cel_scene.hpp
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,78 @@
 +#pragma once
 +
 +// LifeKing cel shading: the 3D scene of a frame without the game's 2D UI on top of it.
@@ -1906,8 +1912,9 @@ index 0000000..dcf9398
 +constexpr uint32_t kPostUserEffects = 1u << 1;
 +constexpr uint32_t kPostUserPhoto = 1u << 2;
 +void set_post_enabled(uint32_t user, bool enabled) noexcept;
-+// The snapshots also take the normal buffer (contact shadows: characters apart from the world).
-+void set_normals_wanted(bool wanted) noexcept;
++// The snapshots also take the normal buffer (contact shadows, SSAO: characters apart from the
++// world), one bit per user (kPostUser*). Any thread.
++void set_normals_wanted(uint32_t user, bool wanted) noexcept;
 +
 +// Command processor: a draw of the sky's sun disc, towards this view-space direction (the last one
 +// of the frame wins).
@@ -3205,10 +3212,10 @@ index 7647439..597c886 100644
    if (!handle) {
 diff --git a/lib/webgpu/aa.cpp b/lib/webgpu/aa.cpp
 new file mode 100644
-index 0000000..995167f
+index 0000000..68f370e
 --- /dev/null
 +++ b/lib/webgpu/aa.cpp
-@@ -0,0 +1,948 @@
+@@ -0,0 +1,992 @@
 +#include "aa.hpp"
 +#include "cel.hpp"
 +#include "smaa.hpp"
@@ -3261,8 +3268,9 @@ index 0000000..995167f
 +  float proj1[4];  // p22, p23, radius, scene pixels per occlusion pixel
 +  float size[4];   // width, height, 1/width, 1/height
 +  float fog[4];    // GX fog type (0 = none), a, b, c
++  float marks[4];  // x = 1 when normal_tex marks the characters, y = their radius
 +};
-+static_assert(sizeof(AoUniforms) == 64);
++static_assert(sizeof(AoUniforms) == 80);
 +
 +constexpr std::string_view kAoShader = R"(
 +struct AoUniforms {
@@ -3270,11 +3278,21 @@ index 0000000..995167f
 +    proj1: vec4<f32>,
 +    size: vec4<f32>,
 +    fog: vec4<f32>,
++    marks: vec4<f32>,
 +};
 +
 +@group(0) @binding(0) var<uniform> u: AoUniforms;
 +// The depth at the occlusion's own size (pass 0), so the samples read a small texture.
 +@group(0) @binding(1) var depth_tex: texture_2d<f32>;
++// The scene's normal buffer: alpha 2/3 on a skinned model, a character (gx/shader.cpp).
++@group(0) @binding(2) var normal_tex: texture_2d<f32>;
++
++// sp: in scene pixels.
++fn is_character(sp: vec2<f32>) -> bool {
++    let size = vec2<i32>(textureDimensions(normal_tex));
++    let a = textureLoad(normal_tex, clamp(vec2<i32>(floor(sp)), vec2<i32>(0), size - vec2<i32>(1)), 0).a;
++    return a > 0.5 && a < 0.85;
++}
 +
 +@vertex
 +fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
@@ -3405,27 +3423,47 @@ index 0000000..995167f
 +    // Larger far away: the depth there has less precision. The small bends between the flat
 +    // polygons of a face are smoothed by the blur passes.
 +    let bias = 0.03 * radius + 0.002 * (-P.z);
++    // Liara 05/12: the feet got a large dark patch at radius 1, none at 0.5. A character (marked
++    // in the normal buffer) hides a sample only within its own smaller radius; the world keeps the
++    // radius set. Each sample is also taken at that smaller radius for the characters.
++    let marks = u.marks.x > 0.5;
++    let char_radius = min(radius, u.marks.y);
++    let char_bias = 0.03 * char_radius + 0.002 * (-P.z);
 +    var occlusion = 0.0;
 +    for (var i = 0; i < 12; i++) {
 +        let k = kernel[i];
-+        let s = P + (t * k.x + b * k.y + n * k.z) * radius;
-+        if (!(s.z < 0.0)) {
-+            continue;
++        let dir = t * k.x + b * k.y + n * k.z;
++        var hidden = 0.0;
++        let s = P + dir * radius;
++        if (s.z < 0.0) {
++            let sp = to_pixel(s);
++            if (sp.x >= 0.0 && sp.y >= 0.0 && sp.x < u.size.x && sp.y < u.size.y) {
++                let sraw = raw_at(vec2<i32>(floor(sp / u.proj1.w)));
++                if (is_surface(sraw) && !(marks && char_radius < radius && is_character(sp))) {
++                    let sz = view_z(sraw);
++                    // A surface in front of the sample hides it. One much nearer to the camera than
++                    // this pixel (a character in front of the ground behind it) is another object: it
++                    // does not count, so no dark halo goes around the characters.
++                    let range = 1.0 - smoothstep(0.5 * radius, radius, sz - P.z);
++                    hidden = smoothstep(bias, 2.0 * bias, sz - s.z) * range;
++                }
++            }
 +        }
-+        let sp = to_pixel(s);
-+        if (sp.x < 0.0 || sp.y < 0.0 || sp.x >= u.size.x || sp.y >= u.size.y) {
-+            continue;
++        if (marks && char_radius < radius) {
++            let c = P + dir * char_radius;
++            if (c.z < 0.0) {
++                let cp = to_pixel(c);
++                if (cp.x >= 0.0 && cp.y >= 0.0 && cp.x < u.size.x && cp.y < u.size.y && is_character(cp)) {
++                    let craw = raw_at(vec2<i32>(floor(cp / u.proj1.w)));
++                    if (is_surface(craw)) {
++                        let cz = view_z(craw);
++                        let range = 1.0 - smoothstep(0.5 * char_radius, char_radius, cz - P.z);
++                        hidden = max(hidden, smoothstep(char_bias, 2.0 * char_bias, cz - c.z) * range);
++                    }
++                }
++            }
 +        }
-+        let sraw = raw_at(vec2<i32>(floor(sp / u.proj1.w)));
-+        if (!is_surface(sraw)) {
-+            continue;
-+        }
-+        let sz = view_z(sraw);
-+        // A surface in front of the sample hides it. One much nearer to the camera than this pixel
-+        // (a character in front of the ground behind it) is another object: it does not count, so
-+        // no dark halo goes around the characters.
-+        let range = 1.0 - smoothstep(0.5 * radius, radius, sz - P.z);
-+        occlusion += smoothstep(bias, 2.0 * bias, sz - s.z) * range;
++        occlusion += hidden;
 +    }
 +    // Squared: more contrast, so the blur does not wash it out.
 +    let open_sky = 1.0 - occlusion / 12.0;
@@ -3760,6 +3798,7 @@ index 0000000..995167f
 +  wgpu::Buffer composeUniforms;
 +  wgpu::Texture aoTexture;
 +  wgpu::TextureView aoView;
++  wgpu::TextureView noNormalsView;  // without the normal buffer: no character marks
 +  uint32_t aoWidth = 0;
 +  uint32_t aoHeight = 0;
 +  TextureWithSampler output;
@@ -3828,7 +3867,7 @@ index 0000000..995167f
 +void ensure_ssao(wgpu::TextureFormat format) {
 +  auto& s = g_state;
 +  if (!s.aoLayout) {
-+    const std::array entries{uniform_entry(), texture_entry(1)};
++    const std::array entries{uniform_entry(), texture_entry(1), texture_entry(2)};
 +    const wgpu::BindGroupLayoutDescriptor descriptor{
 +        .label = "SSAO layout",
 +        .entryCount = entries.size(),
@@ -3837,6 +3876,13 @@ index 0000000..995167f
 +    s.aoLayout = g_device.CreateBindGroupLayout(&descriptor);
 +    s.aoPipeline = make_pipeline("SSAO pipeline", kAoShader, s.aoLayout, AoFormat);
 +    s.aoUniforms = make_uniforms("SSAO uniforms", sizeof(AoUniforms));
++    const wgpu::TextureDescriptor noNormals{
++        .label = "SSAO no normals",
++        .usage = wgpu::TextureUsage::TextureBinding,
++        .size = {1, 1, 1},
++        .format = wgpu::TextureFormat::RGBA8Unorm,
++    };
++    s.noNormalsView = g_device.CreateTexture(&noNormals).CreateView();
 +  }
 +  if (!s.depthLayout) {
 +    const std::array entries{uniform_entry(), texture_entry(1)};
@@ -3990,6 +4036,9 @@ index 0000000..995167f
 +      .size = {static_cast<float>(scene.width), static_cast<float>(scene.height), 1.f / static_cast<float>(scene.width),
 +               1.f / static_cast<float>(scene.height)},
 +      .fog = {scene.fog[0], scene.fog[1], scene.fog[2], scene.fog[3]},
++      // Characters: at most the radius of size 0.5 in the settings, 0.3 world units (Liara 05/12: no
++      // patch at the feet at that size; RuntimeConfigFile::kSsaoWorldUnitsPerSize = 0.6).
++      .marks = {scene.normal ? 1.f : 0.f, 0.3f, 0.f, 0.f},
 +  };
 +  g_queue.WriteBuffer(s.aoUniforms, 0, &aoUniforms, sizeof(aoUniforms));
 +  // At full size the scene's own depth is used as it is.
@@ -4015,6 +4064,7 @@ index 0000000..995167f
 +    const std::array entries{
 +        wgpu::BindGroupEntry{.binding = 0, .buffer = s.aoUniforms, .size = sizeof(AoUniforms)},
 +        wgpu::BindGroupEntry{.binding = 1, .textureView = smallDepth},
++        wgpu::BindGroupEntry{.binding = 2, .textureView = scene.normal ? scene.normal : s.noNormalsView},
 +    };
 +    const wgpu::BindGroupDescriptor descriptor{
 +        .label = "SSAO bind group",
@@ -4121,6 +4171,7 @@ index 0000000..995167f
 +    g_settings = clean;
 +  }
 +  gx::cel_scene::set_ao_enabled(clean.ssao);
++  gx::cel_scene::set_normals_wanted(gx::cel_scene::kPostUserSmaa, clean.ssao);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserSmaa, clean.smaa);
 +}
 +
@@ -6254,7 +6305,7 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..979f2a0
+index 0000000..c3434b5
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
 @@ -0,0 +1,1778 @@
@@ -7897,7 +7948,7 @@ index 0000000..979f2a0
 +      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f) ||
 +      (clean.sunRays && clean.sunRaysStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
-+  gx::cel_scene::set_normals_wanted(clean.contactShadows && clean.contactStrength > 0.f);
++  gx::cel_scene::set_normals_wanted(gx::cel_scene::kPostUserEffects, clean.contactShadows && clean.contactStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserPhoto, clean.photoHideUi);
 +}
 +

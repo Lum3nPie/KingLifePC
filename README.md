@@ -63,7 +63,7 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   needs the Direct3D 12 graphics API; with Vulkan the picture stays SDR.
 - **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
   start), SMAA (edge smoothing filter, a port of SMAA 1x "High"; menus and text stay sharp), and SSAO
-  with strength, radius and softness. Menus and text are not darkened.
+  with strength, radius and softness. Menus and text are not darkened; characters keep a small radius (no dark patch at the feet).
 - **Picture effects (test)** *(in development)*, in F10 > Effects, all off by default:
   - **Colour grading**: exposure, temperature, tint, vibrance, shadows, highlights and film contrast,
     six looks (Neutral, Warm storybook, Golden hour, Cool morning, Vivid, Soft film), and colour
