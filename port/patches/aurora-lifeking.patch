@@ -1313,7 +1313,7 @@ index 60c0c77..901ad7e 100644
  struct ConvRequest {
    GXTexFmt fmt;
 diff --git a/lib/gfx/texture.hpp b/lib/gfx/texture.hpp
-index 6343702..4907f1b 100644
+index 6343702..4a15a85 100644
 --- a/lib/gfx/texture.hpp
 +++ b/lib/gfx/texture.hpp
 @@ -5,6 +5,7 @@
@@ -1324,13 +1324,15 @@ index 6343702..4907f1b 100644
  
  namespace aurora::gfx {
  struct TextureUpload {
-@@ -44,6 +45,9 @@ struct TextureRef {
+@@ -44,6 +45,11 @@ struct TextureRef {
    u32 gxFormat;
    bool hasArbitraryMips = false;
    bool isReplacement = false;
 +  // A pack replacement found by source key: the key its "_n" normal map is looked up by.
 +  bool hasNormalKey = false;
 +  aurora::texture::TextureSourceKey normalKey{};
++  // LifeKing sun rays: the sun disc of the sky model (see gx/texture.cpp tag_sky_sun).
++  bool isSkySun = false;
  
    TextureRef(wgpu::Texture texture, wgpu::TextureView sampleTextureView, wgpu::TextureView attachmentTextureView,
               wgpu::Extent3D size, wgpu::TextureFormat format, uint32_t mipCount, u32 gxFormat)
@@ -1650,10 +1652,10 @@ index e99514d..730f6c0 100644
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
 new file mode 100644
-index 0000000..8dfe75a
+index 0000000..56feeda
 --- /dev/null
 +++ b/lib/gx/cel_scene.cpp
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,180 @@
 +#include "cel_scene.hpp"
 +
 +#include "gx.hpp"
@@ -1689,6 +1691,9 @@ index 0000000..8dfe75a
 +int g_flatAfterCopy = 0;
 +wgpu::TextureView g_chainDepth;
 +
++// The sun disc of the sky drawn this frame: view-space direction, and 1 when drawn.
++float g_skySunDrawn[4] = {};
++
 +std::mutex g_publishedMutex;
 +SceneFrame g_published;
 +
@@ -1713,6 +1718,7 @@ index 0000000..8dfe75a
 +    g_current.sun[i] = g_gxState.normalMapLight[i];
 +    g_current.skySun[i] = g_gxState.skySun[i];
 +  }
++  std::copy(std::begin(g_skySunDrawn), std::end(g_skySunDrawn), std::begin(g_current.skySunDrawn));
 +}
 +
 +void reset_chain() noexcept {
@@ -1732,6 +1738,13 @@ index 0000000..8dfe75a
 +  }
 +}
 +bool cel_enabled() noexcept { return g_celWanted.load(std::memory_order_relaxed); }
++
++void note_sky_sun(float x, float y, float z) noexcept {
++  g_skySunDrawn[0] = x;
++  g_skySunDrawn[1] = y;
++  g_skySunDrawn[2] = z;
++  g_skySunDrawn[3] = 1.f;
++}
 +
 +void before_draw() noexcept {
 +  if (!enabled() || gfx::is_offscreen()) {
@@ -1789,6 +1802,7 @@ index 0000000..8dfe75a
 +    // The EFB starts again: what was seen before (a shadow, a reflection) is not the scene.
 +    g_sawPerspective = false;
 +    g_current = {};
++    std::fill(std::begin(g_skySunDrawn), std::end(g_skySunDrawn), 0.f);
 +  }
 +}
 +
@@ -1809,6 +1823,7 @@ index 0000000..8dfe75a
 +  g_sawPerspective = false;
 +  g_hasProjection = false;
 +  std::fill(std::begin(g_fog), std::end(g_fog), 0.f);
++  std::fill(std::begin(g_skySunDrawn), std::end(g_skySunDrawn), 0.f);
 +  g_current = {};
 +  reset_chain();
 +}
@@ -1823,10 +1838,10 @@ index 0000000..8dfe75a
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/cel_scene.hpp b/lib/gx/cel_scene.hpp
 new file mode 100644
-index 0000000..f60b341
+index 0000000..838c7bd
 --- /dev/null
 +++ b/lib/gx/cel_scene.hpp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,72 @@
 +#pragma once
 +
 +// LifeKing cel shading: the 3D scene of a frame without the game's 2D UI on top of it.
@@ -1866,6 +1881,9 @@ index 0000000..f60b341
 +  float sun[4] = {};
 +  // The sun seen in the sky (GXSetSkySun): w = 0 none, 1 above the horizon, 2 below it.
 +  float skySun[4] = {};
++  // The sun disc of the sky as drawn (gx/command_processor.cpp note_sky_sun_draw): the view-space
++  // direction to it; w = 1 when the frame drew it.
++  float skySunDrawn[4] = {};
 +};
 +
 +// Whether the snapshots are taken (cel shading on). Any thread.
@@ -1881,6 +1899,9 @@ index 0000000..f60b341
 +constexpr uint32_t kPostUserPhoto = 1u << 2;
 +void set_post_enabled(uint32_t user, bool enabled) noexcept;
 +
++// Command processor: a draw of the sky's sun disc, towards this view-space direction (the last one
++// of the frame wins).
++void note_sky_sun(float x, float y, float z) noexcept;
 +// Command processor: before each draw is recorded.
 +void before_draw() noexcept;
 +// Command processor: at an EFB copy to a texture (before and after it), and before the display copy.
@@ -1894,7 +1915,7 @@ index 0000000..f60b341
 +
 +} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index 136ffb6..693f424 100644
+index 136ffb6..bbc5b9f 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
 @@ -2,6 +2,7 @@
@@ -1923,7 +1944,7 @@ index 136ffb6..693f424 100644
    static int sLogged = 0;
    if (sLogged >= 64) {
      reader.skip(reader.remaining());
-@@ -434,11 +437,196 @@ static void handle_draw_overrun(size_t totalVtxBytes, ByteReader& reader) noexce
+@@ -434,11 +437,257 @@ static void handle_draw_overrun(size_t totalVtxBytes, ByteReader& reader) noexce
    Log.warn("draw vertex data overrun: need {} bytes at pos {}, have {}; skipping the rest of the buffer",
             totalVtxBytes, pos, reader.remaining());
    Log.warn("  hex dump around draw cmd (pos {}-{}):{}", dumpStart, dumpEnd - 1, hex);
@@ -2117,13 +2138,85 @@ index 136ffb6..693f424 100644
 +  }
 +}
 +
++// LifeKing sun rays: a 3D draw of the sky's sun disc (gx/texture.cpp tag_sky_sun) gives the place
++// of the sun: the direction to the middle of its vertices, in view space. Read like measure_ortho_draw.
++static void note_sky_sun_draw(const u8* vertices, u16 vtxCount, u32 vtxStride, GXVtxFmt fmt) noexcept {
++  const auto& state = g_gxState;
++  const GXAttrType positionSource = state.vtxDesc[GX_VA_POS];
++  if (vertices == nullptr || positionSource == GX_NONE || vtxCount == 0 || vtxStride == 0) {
++    return;
++  }
++  u32 positionOffset = 0;
++  for (int i = GX_VA_PNMTXIDX; i < GX_VA_POS; ++i) {
++    positionOffset += state.vtxDesc[i] != GX_NONE ? 1 : 0;
++  }
++  const auto& positionFormat = state.vtxFmts[fmt].attrs[GX_VA_POS];
++  const u32 components = positionFormat.cnt == GX_POS_XY ? 2 : 3;
++  const u32 componentSize = comp_type_size(GX_VA_POS, positionFormat.type);
++  const bool indexed = positionSource == GX_INDEX8 || positionSource == GX_INDEX16;
++  const bool matrixPerVertex = state.vtxDesc[GX_VA_PNMTXIDX] == GX_DIRECT;
++  const auto& array = state.arrays[GX_VA_POS];
++  double sum[3] = {0.0, 0.0, 0.0};
++  for (u16 i = 0; i < vtxCount; ++i) {
++    const u8* vertex = vertices + static_cast<size_t>(i) * vtxStride;
++    const u8* source = vertex + positionOffset;
++    bool littleEndian = false;
++    if (indexed) {
++      const u32 index = positionSource == GX_INDEX8 ? source[0] : static_cast<u32>((source[0] << 8) | source[1]);
++      const size_t start = static_cast<size_t>(index) * array.stride;
++      if (array.data == nullptr || start + components * componentSize > array.size) {
++        return;
++      }
++      source = static_cast<const u8*>(array.data) + start;
++      littleEndian = array.le;
++    }
++    float position[3] = {0.f, 0.f, 0.f};
++    for (u32 c = 0; c < components; ++c) {
++      position[c] =
++          read_position_component(source + c * componentSize, positionFormat.type, positionFormat.frac, littleEndian);
++    }
++    const u32 matrix = std::min<u32>(matrixPerVertex ? (vertex[0] & 0x3fu) / 3u : state.currentPnMtx, MaxPnMtx - 1);
++    const auto& rows = state.pnMtx[matrix].pos;
++    sum[0] += rows.m0[0] * position[0] + rows.m0[1] * position[1] + rows.m0[2] * position[2] + rows.m0[3];
++    sum[1] += rows.m1[0] * position[0] + rows.m1[1] * position[1] + rows.m1[2] * position[2] + rows.m1[3];
++    sum[2] += rows.m2[0] * position[0] + rows.m2[1] * position[1] + rows.m2[2] * position[2] + rows.m2[3];
++  }
++  // The direction to the disc, in view space (it can be behind the camera: post.cpp handles that).
++  const double length = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
++  if (!std::isfinite(length) || length < 1e-6) {
++    return;
++  }
++  const float dir[3] = {static_cast<float>(sum[0] / length), static_cast<float>(sum[1] / length),
++                        static_cast<float>(sum[2] / length)};
++  static int s_reported = 0;
++  static float s_last[3] = {};
++  if (s_reported < 8 && std::abs(dir[0] - s_last[0]) + std::abs(dir[1] - s_last[1]) + std::abs(dir[2] - s_last[2]) > 0.05f) {
++    ++s_reported;
++    std::copy(dir, dir + 3, s_last);
++    Log.info("sun rays: sky sun disc drawn, towards {:.2f} {:.2f} {:.2f} (view, {} vertices)", dir[0], dir[1], dir[2],
++             vtxCount);
++  }
++  cel_scene::note_sky_sun(dir[0], dir[1], dir[2]);
++}
++
  static u16 usable_vertex_count(GXPrimitive prim, u16 vtxCount) noexcept {
    switch (prim) {
    case GX_QUADS:
-@@ -536,6 +724,27 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+@@ -536,6 +785,38 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
      }
    }
  
++  // LifeKing sun rays: the sun disc of the sky (see note_sky_sun_draw).
++  if (state.projType == GX_PERSPECTIVE && state.offscreenLogicalWidth == 0 && vtxCount != 0) {
++    for (u32 i = 0; i < MaxTextures; ++i) {
++      const auto& tex = state.textures[i];
++      if (tex && cache.shaderInfo.sampledTextures[i] && tex.ref->isSkySun) {
++        note_sky_sun_draw(gfx::vertex_data(vertRange), vtxCount, vertRange.size / vtxCount, fmt);
++        break;
++      }
++    }
++  }
++
 +  // Pack normal maps: only a 3D draw into the picture that writes depth (ground, walls), not a flat
 +  // one (menus, text), an effect that leaves depth alone, or an offscreen pass (the shadow map).
 +  {
@@ -2148,7 +2241,7 @@ index 136ffb6..693f424 100644
    const bool interpolate = frame_interpolation_active() && state.projType == GX_PERSPECTIVE;
    const bool indexedMatrices = state.vtxDesc[GX_VA_PNMTXIDX] != GX_NONE;
    bool uniformValid = (state.dirty & DirtyUniform) == 0 && cache.uniformRange.size != 0;
-@@ -660,7 +869,7 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -660,7 +941,7 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
    u32 totalVtxBytes = vtxCount * vtxSize;
    if (totalVtxBytes > reader.remaining())
      UNLIKELY {
@@ -2157,7 +2250,7 @@ index 136ffb6..693f424 100644
        return;
      }
  
-@@ -680,6 +889,11 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -680,6 +961,11 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
      return;
    }
  
@@ -2169,7 +2262,7 @@ index 136ffb6..693f424 100644
    const bool cleanState = g_gxState.dirty == 0 && fmt == sDrawCache.lastDrawFmt && sDrawCache.lineMode == 0 &&
                            prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS;
    auto* lastDraw = cleanState ? gfx::get_last_draw_command<DrawData>() : nullptr;
-@@ -687,7 +901,6 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -687,7 +973,6 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
                          u32(lastDraw->vtxCount) + vtxCount <= 0xffff;
  
    // Push raw vertex data to buffer. Merged draws must remain contiguous with the previous range.
@@ -2177,7 +2270,7 @@ index 136ffb6..693f424 100644
    gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), canMerge ? 0 : 4);
  
    // Try to merge with previous draw call
-@@ -920,8 +1133,68 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -920,8 +1205,68 @@ void handle_aurora(ByteReader& reader) noexcept {
    } else if (subCmd == GX_AURORA_BEGIN_OFFSCREEN) {
      const u32 width = reader.read<u32>();
      const u32 height = reader.read<u32>();
@@ -2246,7 +2339,7 @@ index 136ffb6..693f424 100644
      gfx::end_offscreen();
    } else if (subCmd == GX_AURORA_DESTROY_TEXOBJ) {
      evict_texture_object(reader.read<u32>());
-@@ -970,6 +1243,8 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -970,6 +1315,8 @@ void handle_aurora(ByteReader& reader) noexcept {
      const auto vertexData = reader.take(totalVtxBytes);
      const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
      if (indexCount != 0) {
@@ -3013,10 +3106,10 @@ index f5df625..826274e 100644
  
  gfx::Range build_uniform(const ShaderInfo& info) noexcept {
 diff --git a/lib/gx/texture.cpp b/lib/gx/texture.cpp
-index 7647439..f536e04 100644
+index 7647439..597c886 100644
 --- a/lib/gx/texture.cpp
 +++ b/lib/gx/texture.cpp
-@@ -561,6 +561,14 @@ void sweep_object_caches() {
+@@ -561,6 +561,26 @@ void sweep_object_caches() {
    }
  }
  
@@ -3028,10 +3121,22 @@ index 7647439..f536e04 100644
 +  }
 +}
 +
++// LifeKing sun rays (Liara 05/12: the rays must come from the sun drawn in the sky): the sun disc of
++// the sky model, P01_C01_SunCore01_yo (64x64 I8, pack key tex1_64x64_f51ed24de908038f_1). Its
++// draws give the place of the sun on screen (command_processor.cpp note_sky_sun_draw).
++void tag_sky_sun(const GXTexObj_& obj, const gfx::TextureHandle& handle) noexcept {
++  if (!handle || obj.format() != GX_TF_I8 || obj.width() != 64 || obj.height() != 64 || !obj.has_data()) {
++    return;
++  }
++  if (XXH64(obj.data, 64 * 64, 0) == 0xf51ed24de908038full) {
++    handle->isSkySun = true;
++  }
++}
++
  bool use_replacement(std::optional<gfx::texture_replacement::ReplacementResult> replacement, gfx::TextureHandle& handle,
                       uint64_t& replacementId) noexcept {
    if (!replacement.has_value()) {
-@@ -719,7 +727,11 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
+@@ -719,7 +739,11 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
      const bool buildSourceKey = gfx::texture_replacement::should_build_source_key() || BuildSourceKeyForDebug;
      keys = hash_texture_source(obj, nullptr, buildSourceKey);
      if (keys->sourceKey.has_value()) {
@@ -3044,7 +3149,15 @@ index 7647439..f536e04 100644
      }
    }
    if (!handle) {
-@@ -777,7 +789,11 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
+@@ -742,6 +766,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
+       cache_content_texture(std::move(keys->contentKey), handle);
+     }
+   }
++  tag_sky_sun(obj, handle);
+   if (!obj.no_cache()) {
+     const SourceStamp textureStamp =
+         keys.has_value() ? make_stamp(keys->contentKey.textureHash, textureGeneration) : SourceStamp{};
+@@ -777,7 +802,11 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
    if (!use_replacement(gfx::texture_replacement::find_pointer_replacement(obj), handle, replacementId)) {
      keys = hash_texture_source(obj, &tlut, gfx::texture_replacement::should_build_source_key());
      if (keys->sourceKey.has_value()) {
@@ -6108,10 +6221,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..e6a1236
+index 0000000..7cb4a4c
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1731 @@
+@@ -0,0 +1,1734 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -7537,10 +7650,13 @@ index 0000000..e6a1236
 +  // The sun seen in the sky (LifeKing: from the time of day, lifeking_normal_maps.cpp); else the
 +  // shadow light, which is nearly straight down. At night: no rays.
 +  const bool skySun = scene.skySun[3] > 0.5f;
++  // Liara 05/12: the rays come from the sun disc that the sky draws, where the frame drew one
++  // (gx/command_processor.cpp note_sky_sun_draw); else from the sun's path.
++  const bool sunDrawn = scene.skySunDrawn[3] > 0.5f;
 +  if (skySun && scene.skySun[3] > 1.5f) {
 +    return shown;
 +  }
-+  const float* sunDir = skySun ? scene.skySun : scene.sun;
++  const float* sunDir = sunDrawn ? scene.skySunDrawn : (skySun ? scene.skySun : scene.sun);
 +  const float sx = sunDir[0];
 +  const float sy = sunDir[1];
 +  const float sz = sunDir[2];
@@ -7572,8 +7688,8 @@ index 0000000..e6a1236
 +  s.raysOutput.ensure("Sun rays output", w, h, shown.format);
 +  if (!s.loggedRays) {
 +    s.loggedRays = true;
-+    Log.info("Sun rays on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}, on screen uv {:.2f} {:.2f}", w, h, sx, sy,
-+             sz, lu, lv);
++    Log.info("Sun rays on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}, on screen uv {:.2f} {:.2f}, disc {}", w,
++             h, sx, sy, sz, lu, lv, sunDrawn ? "drawn" : "not drawn");
 +  }
 +  const RaysUniforms uniforms{
 +      .light = {lu, lv, 0.25f + 0.75f * current.sunRaysLength, 0.f},
