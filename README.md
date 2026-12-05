@@ -85,9 +85,21 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   - **Sun rays**: shafts of light from the bright sky, from the sun disc drawn in the sky (strength, length).
   - **Upscaling: AMD FSR 1** (EASU + RCAS sharpening, MIT): when Display > Resolution is lower than the
     window (for example Native 1x or 2x on a 4K screen), a sharper upscale than the plain scaler.
-    FSR 3.1, FSR 4 and DLSS are not included: they need motion vectors that the Wii renderer does not
-    make, a native Direct3D 12 / Vulkan device (the port draws through WebGPU), and AMD's and NVIDIA's
-    upscaler DLLs are licensed in binary form only, which GPL-3 does not allow in this repository.
+  - **Upscaling: NVIDIA DLSS, AMD FSR 3.1, AMD FSR 4, Intel XeSS** *(test)*: temporal upscalers, also
+    anti-aliasing. Same condition (Display > Resolution lower than the window, at most 3x). They need
+    Direct3D 12 (Display > Graphics API) and do not run with frame interpolation. The game's menus and
+    text are put back from the plain upscale, so they do not smear. Motion comes from the depth and the
+    game camera: animated characters have no motion of their own and can ghost a little.
+    DLSS: NVIDIA RTX GPU, "DLSS model" K (DLSS 4), L or M (DLSS 4.5). FSR 4: Radeon RX 9000 only (on
+    other GPUs the status line says it is not offered; use FSR 3.1). F10 shows what runs.
+    **The upscaler DLLs are not in this repository and not in the release** (their licences allow
+    binary distribution only). Put them in an `upscalers` folder next to `KingLife.exe`; the future
+    launcher/installer will ask whether to download them:
+    - DLSS: `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` (NVIDIA Streamline SDK
+      v2.14.16, `bin/x64`).
+    - FSR 3.1 / FSR 4: `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` (AMD
+      FidelityFX SDK).
+    - XeSS: `libxess.dll` (Intel XeSS SDK 3.0.2, `bin`).
 - **Photo mode (test)** *(in development)*: **F12** hides the game's menus and text and blocks the game
   controls (a small panel shows the options; Esc or F12 leaves). **F11** saves the picture, with every
   effect and without the F10 menu or the panel, as a PNG in the `screenshots` folder next to
