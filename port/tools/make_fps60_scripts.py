@@ -285,6 +285,28 @@ SIZED_RULES = [
     (b"\tfunction updateLoadGame(save, index) {\r\n\t\tif ( \"world\" in save ) {\r\n",
      b"\tfunction updateLoadGame(save, index) {\r\n\t\tif ( \"world\" in save ) {\r\n\t\t\t::lkPacksFromSave(index);\r\n", 1,
      "DLC choice: a loaded save takes its packs", "ProgramSystemComp.nut.press"),
+    # Up to 100 save slots (Liara; save_slots.nut). ::arch.game grows to 100 headers; ARCH.SAV keeps
+    # slots 0-2 as before and LKSLOTS.SAV holds 3-99; the slot window lists slot numbers, newest save
+    # first, a free slot on top for New Game and the end-of-game save, and scrolls past 3 rows.
+    # Content 2 and the DLC copies alike.
+    (b"class ArchSaveData\r\n",
+     crlf("save_slots.nut") + b"class ArchSaveData\r\n", 1,
+     "save slots: functions", "ProgramSystemComp"),
+    (b"CSaveSquirrel(SYS_FILE_NAME, SAVE_SYS_BLOCK, ::arch)",
+     b"::lkSaveArch(SYS_FILE_NAME, SAVE_SYS_BLOCK, ::arch)", 3,
+     "save slots: ARCH.SAV + LKSLOTS.SAV", "ProgramSystemComp"),
+    (b"\t\t\t::arch.pack1000 <- false;\r\n\t\t}\r\n\t}\r\n",
+     b"\t\t\t::arch.pack1000 <- false;\r\n\t\t}\r\n\t\t::lkSlotsLoad();\r\n\t}\r\n", 1,
+     "save slots: 100 headers after ARCH.SAV", "ProgramSystemComp"),
+    (b"\t\twhile( i < SLOT_NUM ){\r\n\t\t\t_listControl.appendParam( i );\r\n\t\t\ti += 1;\r\n\t\t}\r\n",
+     b"\t\t::lkSlotFill( _listControl, _mode );\r\n", 1,
+     "save slots: the window lists slots newest first", "ProgramArchlordComp"),
+    (b"function\tgetCurrentIndex()\r\n\t{\r\n\t\treturn _listControl.getCurrentIndex();",
+     b"function\tgetCurrentIndex()\r\n\t{\r\n\t\treturn ::lkSlotOf( _listControl );", 1,
+     "save slots: a row gives its slot number", "ProgramArchlordComp"),
+    (b"\tfunction\tisExistSaveData()\r\n\t{\r\n",
+     b"\tfunction\tisExistSaveData()\r\n\t{\r\n\t\treturn ::lkAnySave();\r\n", 1,
+     "save slots: Load shows with a save in any slot", "ProgramArchlordComp"),
 ]
 
 
