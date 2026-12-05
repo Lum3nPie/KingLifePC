@@ -7,7 +7,7 @@ its runtime. Rendering goes through [aurora](https://github.com/encounter/aurora
 (Direct3D 12 or Vulkan).
 
 Latest tag: **v1.2**. The version in development is **1.3**. Features marked *(in development)* are
-not yet in the patches of this repository and not in a release.
+in the patches of this branch but not yet in a tagged version. Features marked *(test)* can change.
 
 > [!IMPORTANT]
 > **No game files are in this repository, and none are distributed.** This includes the game code,
@@ -64,7 +64,7 @@ not yet in the patches of this repository and not in a release.
 - **Anti-aliasing and ambient occlusion (test)** *(in development)*: MSAA 4x (applied at the next
   start) and SSAO with strength, radius and softness. Menus and text are not darkened.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
-  "Storybook" look (pencil lines, hatching, paper, watercolour) and custom presets. F8 turns it on
+  "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.
 
 ### Textures

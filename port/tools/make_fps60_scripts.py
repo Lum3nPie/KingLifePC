@@ -30,13 +30,6 @@ HERE = Path(__file__).resolve().parent
 # (pattern, replacement, expected count, what). Same length each; the count guards against a
 # different game version.
 RULES = [
-    # CUpdateModels takes the microseconds since the last update. During camera events and demo
-    # scenes the scripts pass one 30 Hz (or 25 Hz) frame instead, which at 60 FPS ran every
-    # cutscene animation twice as fast. GAME_SPF is the scripts' own 1/CGetFPS(); the line's
-    # indentation and trailing tab make room. (A first try with the literal 1e6 broke the script
-    # load: this Squirrel does not take that notation.)
-    (b"\t\t\tdiff = 100000/3.0;\t", b"diff=1000000*GAME_SPF;", 4, "camera-event model clock, 60 Hz branch"),
-    (b"\t\t\tdiff = 100000/2.5;\t", b"diff=1000000*GAME_SPF;", 3, "camera-event model clock, 50 Hz branch"),
     # Not a 60 Hz rule: F10 "UI scale" > "Over characters" (lifeking_ui_scale.cpp). ActorIcon.setScale
     # passes a negative x scale, which tells the runtime the object is an icon over a character (!,
     # smiley...); the runtime makes it positive again and applies the setting.
@@ -95,6 +88,60 @@ def crlf(name: str) -> bytes:
 # the game (the "#lk:quit" command of hle/lifeking_options.cpp, through a text box of the options
 # window, which is not shown on the title screen).
 SIZED_RULES = [
+    # CUpdateModels takes the microseconds since the last update. During camera events and demo
+    # scenes the scripts pass one 30 Hz (or 25 Hz) frame instead, which above 30 FPS ran every
+    # cutscene animation too fast: one frame of the engine's rate instead (CGetFPS()). (This Squirrel
+    # does not take the literal 1e6: it broke the script load once.)
+    (b"diff = 100000/3.0;", b"diff = 1000000.0/::CGetFPS();", 4,
+     "camera-event model clock, 60 Hz branch", "ProgramArchlordComp"),
+    (b"diff = 100000/2.5;", b"diff = 1000000.0/::CGetFPS();", 3,
+     "camera-event model clock, 50 Hz branch", "ProgramArchlordComp"),
+    # The title screen's attract demo (MenuTitle) is timed by hand in 30 FPS frames: the wait before it
+    # starts (LOOP_DEMO_START_TIME frames on "Press A Button to Start"), then steps STEP_LOOP_DEMO to
+    # STEP_LOOP_DEMO + 7 that count _loopDemoTimer once per frame and act at given counts. The wait is
+    # made GAME_FPS-long; each demo step runs on 30 of each second's frames only (lkTitleStep), so its
+    # counts keep their time; the camera speeds and changes it asks for (per frame, in frames) and its
+    # narration windows' display time are scaled to the frame rate. The demo can still be left at any
+    # frame (handleUI is apart).
+    (b"class MenuTitle extends Menu\r\n",
+     b"::lkTitleAcc <- 0;\r\n"
+     b"function lkTitleStep()\r\n{\r\n"
+     b"\t::lkTitleAcc += 30;\r\n"
+     b"\tif ( ::lkTitleAcc >= ::GAME_FPS ) {\r\n\t\t::lkTitleAcc -= ::GAME_FPS;\r\n\t\treturn true;\r\n\t}\r\n"
+     b"\treturn false;\r\n}\r\n"
+     b"class MenuTitle extends Menu\r\n", 1, "title demo: 30 steps a second", "ProgramArchlordComp"),
+    (b"static LOOP_DEMO_START_TIME = 450 - 90;", b"static LOOP_DEMO_START_TIME = (450 - 90)*::GAME_FPS/30;", 1,
+     "title demo: wait before it starts", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO:", b"case STEP_LOOP_DEMO: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 0 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 1:", b"case STEP_LOOP_DEMO + 1: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 1 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 2:", b"case STEP_LOOP_DEMO + 2: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 2 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 3:", b"case STEP_LOOP_DEMO + 3: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 3 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 4:", b"case STEP_LOOP_DEMO + 4: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 4 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 5:", b"case STEP_LOOP_DEMO + 5: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 5 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 6:", b"case STEP_LOOP_DEMO + 6: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 6 at 30 a second", "ProgramArchlordComp"),
+    (b"case STEP_LOOP_DEMO + 7:", b"case STEP_LOOP_DEMO + 7: if ( !lkTitleStep() ) { break; }", 1,
+     "title demo: step 7 at 30 a second", "ProgramArchlordComp"),
+    (b"::worldEngine.setCameraPosSpeed(::EVENT_CAMERA_ID, speed);",
+     b"::worldEngine.setCameraPosSpeed(::EVENT_CAMERA_ID, speed*30.0/::GAME_FPS);", 1,
+     "title demo: camera speed", "ProgramArchlordComp"),
+    (b"::worldEngine.setCameraTargetSpeed(::EVENT_CAMERA_ID, speed);",
+     b"::worldEngine.setCameraTargetSpeed(::EVENT_CAMERA_ID, speed*30.0/::GAME_FPS);", 1,
+     "title demo: camera target speed", "ProgramArchlordComp"),
+    (b"::worldEngine.changeCameraPosSpeed(::EVENT_CAMERA_ID, targetSpeed, frame);",
+     b"::worldEngine.changeCameraPosSpeed(::EVENT_CAMERA_ID, targetSpeed*30.0/::GAME_FPS, frame*::GAME_FPS/30);", 1,
+     "title demo: camera speed change", "ProgramArchlordComp"),
+    (b"::worldEngine.changeCameraTargetSpeed(::EVENT_CAMERA_ID, targetSpeed, frame);",
+     b"::worldEngine.changeCameraTargetSpeed(::EVENT_CAMERA_ID, targetSpeed*30.0/::GAME_FPS, frame*::GAME_FPS/30);", 1,
+     "title demo: camera target speed change", "ProgramArchlordComp"),
+    (b"_loopDemoNarrWin.setTimerMode(time);", b"_loopDemoNarrWin.setTimerMode(time*::GAME_FPS/30);", 1,
+     "title demo: narration display time", "ProgramArchlordComp"),
     # Frame timers that the game wrote for 30 FPS, made to count in the scripts' own GAME_FPS
     # (CGetFPS() when the scripts load; the runtime's chosen frame rate, F10 "Frame rate"), so they keep
     # their time at 30, 60, 90, 120, 144 and 240 FPS alike (at 30 they are the original values):
@@ -165,6 +212,14 @@ SIZED_RULES = [
     (b"class ArchConstructionTalkMenu extends Menu\r\n{\r\n",
      b"class ArchConstructionTalkMenu extends Menu\r\n{\r\n" + crlf("build_menu_mouse.nut"), 1,
      "mouse on the building menu's arrows", "ProgramArchlordComp"),
+    # Discord status (Liara; discord.nut, runtime hle/lifeking_discord.cpp): the chapter and the day sent
+    # to the runtime once a frame, after the mouse (only when one of them changes).
+    (b"function\tlkMenuMouse( mm )\r\n",
+     crlf("discord.nut") + b"function\tlkMenuMouse( mm )\r\n", 1,
+     "Discord status: chapter and day", "ProgramSystemComp"),
+    (b"\t\tlkMenuMouse( this );\r\n",
+     b"\t\tlkMenuMouse( this );\r\n\t\tlkDiscord( _platformMenuManager );\r\n", 1,
+     "Discord status: once a frame", "ProgramSystemComp"),
     (b"\t\t_arraySelectItem = array(0);\r\n",
      b"\t\t_arraySelectItem = array(0);\r\n\t\t::lkCursors.append( this.weakref() );\r\n", 1,
      "mouse in the menus: lists of options", "ProgramSystemComp"),

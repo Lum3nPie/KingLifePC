@@ -89,7 +89,7 @@ class MenuOption extends Menu
 			[
 				{ label = "", key = "=Controls", help = "Camera mode, direction and mouse speed, vibration, confirm button." },
 				{ label = "", key = "=Display", help = "Resolution, screen, frame rate, field of view, detail and shadows." },
-				{ label = "", key = "=Interface", help = "Language, and the size of each part of the interface." },
+				{ label = "", key = "=Interface", help = "Language, the size of each part of the interface, and the text log." },
 				{ label = "", key = "=Sound", help = "Volume of the game." },
 			],
 			[
@@ -113,7 +113,7 @@ class MenuOption extends Menu
 				{ label = "Soft shadows", key = "soft", help = "Blurs the edges of the shadows." },
 			],
 			[
-				{ label = "Language", key = "language", help = "English only in KingLife 1.1: the language choice is disabled." },
+				{ label = "Language", key = "language", help = "Language of the text. It changes when you restart the game." },
 				{ label = "Clock", key = "ui0", help = "The clock in the top-left corner, with crystals, gil and happiness." },
 				{ label = "Notifications", key = "ui1", help = "The messages that slide in at the top right." },
 				{ label = "Dialogue", key = "ui2", help = "Speech bubbles and event message windows." },
@@ -124,6 +124,7 @@ class MenuOption extends Menu
 				{ label = "Chapter titles", key = "ui7", help = "Chapter titles and the boss gauge." },
 				{ label = "Over characters", key = "ui8", help = "Icons over characters and their HP and experience gauges." },
 				{ label = "Room banner", key = "ui9", help = "The sign at the top of a room." },
+				{ label = "Text log", key = "text_log", help = "Writes each text shown, with its table and ID, to lifeking_text_log.csv (translation review)." },
 			],
 			[
 				{ label = "Volume", key = "volume", help = "Volume of the whole game." },

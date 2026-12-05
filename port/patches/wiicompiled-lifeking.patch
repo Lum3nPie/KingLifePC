@@ -1333,20 +1333,21 @@ index e3ba175..258804b 100644
 +        false, kPpcAllNonvolatileFprMask, 0, 0, &AbiRawCpuThunk<&name>::Invoke)
 diff --git a/runtime/include/lifeking_version.h b/runtime/include/lifeking_version.h
 new file mode 100644
-index 0000000..1b9bc95
+index 0000000..169ac58
 --- /dev/null
 +++ b/runtime/include/lifeking_version.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +#pragma once
 +
 +// KingLife (PC port of My Life as a King): the one place the version is written. The app's name is
 +// "KingLife <version>" (window title, startup screen, settings bar); the git tag is v<version>.
-+#define LIFEKING_VERSION "1.2"
++#define LIFEKING_VERSION "1.3"
 +#define LIFEKING_APP_NAME "KingLife " LIFEKING_VERSION
 +
-+// KingLife 1.0: the game text is English only. The language choice (F10, Options > Interface) is
-+// locked, [console] language is read as "english", and no text pack is offered (Liara, 2026-12-03).
-+#define LIFEKING_LANGUAGE_LOCKED 1
++// KingLife 1.0/1.1 locked the language to English (Liara, 2026-12-03). Unlocked again on 2026-12-04
++// (Liara): F10 and Options > Interface offer English plus every text pack in lifeking-mod60/lang.
++// Set to 1 to lock it again ([console] language read as "english", no pack offered).
++#define LIFEKING_LANGUAGE_LOCKED 0
 diff --git a/runtime/include/perf_stats.h b/runtime/include/perf_stats.h
 index 4152ec0..cc9a849 100644
 --- a/runtime/include/perf_stats.h
@@ -1413,7 +1414,7 @@ index 4152ec0..cc9a849 100644
 +void OnFrame(double busyMs) noexcept;
 +} // namespace LifeKingProfiler
 diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
-index ea5a12b..c2784f7 100644
+index ea5a12b..9dd1e7a 100644
 --- a/runtime/include/runtime_config.h
 +++ b/runtime/include/runtime_config.h
 @@ -20,6 +20,7 @@
@@ -1434,7 +1435,7 @@ index ea5a12b..c2784f7 100644
      std::optional<std::string> graphicsApi;
      std::optional<std::string> displayMode;
      std::optional<uint32_t> frameInterpolationFps;
-@@ -50,7 +54,49 @@ struct RuntimeUserConfig {
+@@ -50,7 +54,103 @@ struct RuntimeUserConfig {
      std::optional<bool> disableCopyFilter;
      std::optional<bool> textureReplacements;
      std::optional<bool> textureDumps;
@@ -1445,6 +1446,16 @@ index ea5a12b..c2784f7 100644
 +    std::optional<int64_t> texturePackBudgetMb;
 +    std::optional<bool> texturePackLog;
      std::optional<bool> showFps;
++    // [overlay] ui_scale: size of the F10 menu and the text log overlay, in percent (50-300),
++    // or "auto" (0 here): from the window height, 1080 lines = 100%.
++    std::optional<int64_t> overlayUiScalePercent;
++    // [overlay] theme, opacity, background, accent, text: the look of the F10 window
++    // (settings_overlay.cpp). The three colors are "#RRGGBB" and apply to the "custom" theme.
++    std::optional<std::string> overlayTheme;
++    std::optional<int64_t> overlayOpacity;
++    std::optional<std::string> overlayBackground;
++    std::optional<std::string> overlayAccent;
++    std::optional<std::string> overlayText;
 +    // [video] max_detail: models always at their most detailed level (My Life as a King: the game's
 +    // own "always high" LOD distances, lifeking_natives.cpp).
 +    std::optional<bool> maxDetail;
@@ -1462,6 +1473,50 @@ index ea5a12b..c2784f7 100644
 +    std::optional<float> normalMapGroundStrength;     // [video] normal_map_ground_strength ("_ng" maps)
 +    std::optional<float> normalMapGrassStrength;      // [video] normal_map_grass_strength ("_nv" maps)
 +    std::optional<float> normalMapCharacterStrength;  // [video] normal_map_character_strength ("_nc" maps)
++    // [video] hdr...: HDR output (aurora lib/webgpu/hdr.cpp, Windows + Direct3D 12). hdr = "off" (SDR,
++    // the default), "on" or "auto" (on while Windows HDR is on for the display); hdr_format "hdr10" or
++    // "scrgb"; nits for the peak (0 = the display's own) and for SDR white; gamma of the SDR picture;
++    // contrast, saturation and highlight expansion in percent.
++    std::optional<std::string> hdrMode;
++    std::optional<std::string> hdrFormat;
++    std::optional<float> hdrPeakNits;
++    std::optional<float> hdrPaperWhiteNits;
++    std::optional<float> hdrGamma;
++    std::optional<float> hdrContrast;
++    std::optional<float> hdrSaturation;
++    std::optional<float> hdrHighlights;
++    // [video] cel_shading...: cel shading post-process (aurora lib/webgpu/cel.cpp, any graphics API).
++    // cel_bands 2-8, cel_band_softness and cel_outline_strength in percent, cel_outline_thickness in
++    // pixels of the game's 480-line picture, cel_outline_color "#RRGGBB", cel_keep_ui leaves the UI.
++    std::optional<bool> celShading;
++    // [video] msaa (1 = off, 4 = 4x, read once at start), smaa (edge smoothing post filter),
++    // ssao / ssao_strength (percent) / ssao_size (1.0 = 0.6 world units; Liara's tuned radius is
++    // the 1.0) / ssao_softness (percent): see aurora lib/webgpu/aa.cpp. Older ssao_radius was in
++    // world units: it is read as ssao_size = ssao_radius / 0.6 when ssao_size is missing.
++    std::optional<uint32_t> msaa;
++    std::optional<bool> smaa;
++    std::optional<bool> ssao;
++    std::optional<float> ssaoStrength;
++    std::optional<float> ssaoRadius;
++    std::optional<float> ssaoSize;
++    std::optional<float> ssaoSoftness;
++    std::optional<float> celBands;
++    std::optional<float> celBandSoftness;
++    std::optional<float> celOutlineStrength;
++    std::optional<float> celOutlineThickness;
++    std::optional<std::string> celOutlineColor;
++    std::optional<bool> celKeepUi;
++    std::optional<bool> cel2dScreens;  // [video] cel_2d_screens: filter the screens with no 3D (title)
++    // [video] storybook look, in percent (0 = off): cel_line_detail, cel_hatching, cel_paper,
++    // cel_warmth, cel_watercolour, cel_vignette.
++    std::optional<float> celLineDetail;
++    std::optional<float> celHatching;
++    std::optional<float> celPaper;
++    std::optional<float> celWarmth;
++    std::optional<float> celWatercolour;
++    std::optional<float> celVignette;
++    std::optional<float> celTextureDetail;  // [video] cel_texture_detail, percent
++    std::optional<float> celAnimation;      // [video] cel_animation, pencil drawings a second (0 = fixed)
 +    // [camera] mode: "original" (the game's camera) or "modern" (free camera around the king in play,
 +    // My Life as a King, lifeking_camera.cpp).
 +    std::optional<std::string> cameraMode;
@@ -1484,7 +1539,7 @@ index ea5a12b..c2784f7 100644
      std::optional<uint32_t> disabledPostProcessingPaths;
      std::optional<float> audioVolume;
      std::optional<float> audioMusicVolume;
-@@ -86,11 +132,20 @@ struct RuntimeUserConfig {
+@@ -86,11 +186,20 @@ struct RuntimeUserConfig {
      // it here instead of copying the pack, so an asset-only update is visible on the next launch.
      std::optional<std::string> retroRewindRoot;
      std::vector<std::string> overlayRoots;
@@ -1505,7 +1560,15 @@ index ea5a12b..c2784f7 100644
      // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
      std::optional<bool> motionTrick;
      std::optional<int32_t> motionTrickSensitivity;
-@@ -139,13 +194,37 @@ inline std::string Trim(std::string_view text) {
+@@ -113,6 +222,7 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
+ }
+ 
+ inline constexpr const char* kConfigFileName = "Config.toml";
++
+ inline constexpr const char* kApplicationDirectoryName = "WiiCompiled";
+ 
+ // Portable layout. A directory holding kPortableMarkerFileName is a portable root; every piece of
+@@ -139,13 +249,37 @@ inline std::string Trim(std::string_view text) {
      return std::string(text.substr(begin, end - begin));
  }
  
@@ -1544,7 +1607,7 @@ index ea5a12b..c2784f7 100644
  inline bool IsSupportedGraphicsApi(std::string_view value) {
  #if defined(__APPLE__)
      static constexpr std::array<std::string_view, 2> values{"auto", "metal"};
-@@ -168,7 +247,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
+@@ -168,7 +302,7 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
  // 240 was offered by an early build and is no longer supported; a saved 240 is
  // migrated to 180 at the parse site.
  inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
@@ -1553,7 +1616,7 @@ index ea5a12b..c2784f7 100644
  }
  
  inline std::optional<std::filesystem::path> ExecutableDirectory() {
-@@ -187,6 +266,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
+@@ -187,6 +321,13 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
      }
  #elif defined(__APPLE__)
      return RuntimePlatform::ExecutableDirectory();
@@ -1567,7 +1630,7 @@ index ea5a12b..c2784f7 100644
  #else
      // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
      // does not NUL-terminate and silently truncates if the buffer is too small, so this grows
-@@ -290,14 +376,34 @@ inline void EnsureConfigFile() {
+@@ -290,14 +431,81 @@ inline void EnsureConfigFile() {
                "gx_worker = true\n"
                "disable_copy_filter = true\n"
                "show_fps = true\n"
@@ -1602,6 +1665,53 @@ index ea5a12b..c2784f7 100644
 +              "normal_map_ground_strength = 100\n"
 +              "normal_map_grass_strength = 100\n"
 +              "normal_map_character_strength = 100\n"
++              "# Picture settings, for SDR and HDR, with every graphics API:\n"
++              "# picture_gamma (2.2 = the game's own picture, higher is darker in\n"
++              "# the shadows), picture_contrast and picture_saturation in percent.\n"
++              "# At 2.2, 100 and 100 the picture does not change.\n"
++              "picture_gamma = 2.2\n"
++              "picture_contrast = 100\n"
++              "picture_saturation = 100\n"
++              "# HDR output (Windows, graphics_api = \"d3d12\"): \"off\" (SDR),\n"
++              "# \"on\", or \"auto\" (on while Windows HDR is on for the display).\n"
++              "# hdr_format: \"hdr10\" (PQ, Rec.2020) or \"scrgb\" (16-bit float).\n"
++              "# Nits: hdr_peak_nits (0 = the display's own peak) and\n"
++              "# hdr_paper_white_nits (white of menus and text). Highlight\n"
++              "# expansion in percent. All change live in F10 > Video.\n"
++              "hdr = \"off\"\n"
++              "hdr_format = \"hdr10\"\n"
++              "hdr_peak_nits = 0\n"
++              "hdr_paper_white_nits = 200\n"
++              "hdr_highlights = 30\n"
++              "# Cel shading (every graphics API, SDR and HDR; F8 turns it on and\n"
++              "# off): cel_bands (2-8 brightness bands), cel_band_softness and\n"
++              "# cel_outline_strength in percent, cel_outline_thickness in pixels\n"
++              "# of the game's 480-line picture, cel_outline_color \"#RRGGBB\".\n"
++              "# cel_keep_ui = true leaves the game's menus and text as they are.\n"
++              "cel_shading = false\n"
++              "cel_bands = 4\n"
++              "cel_band_softness = 20\n"
++              "cel_outline_strength = 70\n"
++              "cel_outline_thickness = 1\n"
++              "cel_outline_color = \"#140F0D\"\n"
++              "cel_keep_ui = true\n"
++              "# cel_2d_screens = true filters the screens with no 3D scene too\n"
++              "# (the title screen), text included, while cel_keep_ui is on.\n"
++              "cel_2d_screens = true\n"
++              "# Storybook look (pencil and watercolour), in percent, 0 = off:\n"
++              "# more lines inside the shapes, pencil hatching in the shadows,\n"
++              "# paper tint and grain, warm colours, watercolour paint, dark edge.\n"
++              "cel_line_detail = 0\n"
++              "cel_hatching = 0\n"
++              "cel_paper = 0\n"
++              "cel_warmth = 0\n"
++              "cel_watercolour = 0\n"
++              "cel_vignette = 0\n"
++              "# cel_texture_detail: fine texture kept on top of the bands, in\n"
++              "# percent. cel_animation: the pencil strokes and grain are drawn\n"
++              "# again N times a second (0 = fixed on the screen; 4, 8 or 12).\n"
++              "cel_texture_detail = 0\n"
++              "cel_animation = 0\n"
 +              "texture_replacements = false\n\n"
 +              "[console]\n"
 +              "# The language the console reports to the game: english, spanish, french,\n"
@@ -1610,7 +1720,7 @@ index ea5a12b..c2784f7 100644
                "[audio]\n"
                "volume = 1.0\n"
                "music_volume = 1.0\n"
-@@ -400,6 +506,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -400,6 +608,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      }
  
      config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
@@ -1618,7 +1728,7 @@ index ea5a12b..c2784f7 100644
      config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
      if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
          config.motionTrickSensitivity = *value;
-@@ -439,6 +546,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -439,6 +648,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
          value && IsSupportedResolutionMultiplier(*value)) {
          config.resolutionMultiplier = *value;
      }
@@ -1629,10 +1739,20 @@ index ea5a12b..c2784f7 100644
      if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
          if (IsSupportedGraphicsApi(*value)) {
              config.graphicsApi = *value;
-@@ -464,8 +575,73 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+@@ -464,8 +677,123 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
      config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
      config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
      config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
++    if (const auto percent = FindConfigValue<int64_t>(document, "overlay", "ui_scale")) {
++        config.overlayUiScalePercent = *percent;
++    } else if (const auto text = FindConfigValue<std::string>(document, "overlay", "ui_scale"); text && *text == "auto") {
++        config.overlayUiScalePercent = 0;
++    }
++    config.overlayTheme = FindConfigValue<std::string>(document, "overlay", "theme");
++    config.overlayOpacity = FindConfigValue<int64_t>(document, "overlay", "opacity");
++    config.overlayBackground = FindConfigValue<std::string>(document, "overlay", "background");
++    config.overlayAccent = FindConfigValue<std::string>(document, "overlay", "accent");
++    config.overlayText = FindConfigValue<std::string>(document, "overlay", "text");
 +    config.maxDetail = FindConfigValue<bool>(document, "video", "max_detail");
 +    config.shadowResolution = FindConfigValue<int64_t>(document, "video", "shadow_resolution");
 +    config.shadowSoftness = FindConfigFloat(document, "video", "shadow_softness");
@@ -1642,6 +1762,46 @@ index ea5a12b..c2784f7 100644
 +    config.normalMapGroundStrength = FindConfigFloat(document, "video", "normal_map_ground_strength");
 +    config.normalMapGrassStrength = FindConfigFloat(document, "video", "normal_map_grass_strength");
 +    config.normalMapCharacterStrength = FindConfigFloat(document, "video", "normal_map_character_strength");
++    config.hdrMode = FindConfigValue<std::string>(document, "video", "hdr");
++    if (!config.hdrMode) {
++        if (auto on = FindConfigValue<bool>(document, "video", "hdr")) {
++            config.hdrMode = *on ? "on" : "off";
++        }
++    }
++    config.hdrFormat = FindConfigValue<std::string>(document, "video", "hdr_format");
++    config.hdrPeakNits = FindConfigFloat(document, "video", "hdr_peak_nits");
++    config.hdrPaperWhiteNits = FindConfigFloat(document, "video", "hdr_paper_white_nits");
++    // Picture settings, for SDR and HDR (first test builds wrote them as hdr_gamma...).
++    config.hdrGamma = FindConfigFloat(document, "video", "picture_gamma");
++    if (!config.hdrGamma) config.hdrGamma = FindConfigFloat(document, "video", "hdr_gamma");
++    config.hdrContrast = FindConfigFloat(document, "video", "picture_contrast");
++    if (!config.hdrContrast) config.hdrContrast = FindConfigFloat(document, "video", "hdr_contrast");
++    config.hdrSaturation = FindConfigFloat(document, "video", "picture_saturation");
++    if (!config.hdrSaturation) config.hdrSaturation = FindConfigFloat(document, "video", "hdr_saturation");
++    config.hdrHighlights = FindConfigFloat(document, "video", "hdr_highlights");
++    config.celShading = FindConfigValue<bool>(document, "video", "cel_shading");
++    config.msaa = FindConfigUint(document, "video", "msaa");
++    config.smaa = FindConfigValue<bool>(document, "video", "smaa");
++    config.ssao = FindConfigValue<bool>(document, "video", "ssao");
++    config.ssaoStrength = FindConfigFloat(document, "video", "ssao_strength");
++    config.ssaoRadius = FindConfigFloat(document, "video", "ssao_radius");
++    config.ssaoSize = FindConfigFloat(document, "video", "ssao_size");
++    config.ssaoSoftness = FindConfigFloat(document, "video", "ssao_softness");
++    config.celBands = FindConfigFloat(document, "video", "cel_bands");
++    config.celBandSoftness = FindConfigFloat(document, "video", "cel_band_softness");
++    config.celOutlineStrength = FindConfigFloat(document, "video", "cel_outline_strength");
++    config.celOutlineThickness = FindConfigFloat(document, "video", "cel_outline_thickness");
++    config.celOutlineColor = FindConfigValue<std::string>(document, "video", "cel_outline_color");
++    config.celKeepUi = FindConfigValue<bool>(document, "video", "cel_keep_ui");
++    config.cel2dScreens = FindConfigValue<bool>(document, "video", "cel_2d_screens");
++    config.celLineDetail = FindConfigFloat(document, "video", "cel_line_detail");
++    config.celHatching = FindConfigFloat(document, "video", "cel_hatching");
++    config.celPaper = FindConfigFloat(document, "video", "cel_paper");
++    config.celWarmth = FindConfigFloat(document, "video", "cel_warmth");
++    config.celWatercolour = FindConfigFloat(document, "video", "cel_watercolour");
++    config.celVignette = FindConfigFloat(document, "video", "cel_vignette");
++    config.celTextureDetail = FindConfigFloat(document, "video", "cel_texture_detail");
++    config.celAnimation = FindConfigFloat(document, "video", "cel_animation");
 +    config.cameraMode = FindConfigValue<std::string>(document, "camera", "mode");
 +    config.gameFps = FindConfigValue<int64_t>(document, "video", "game_fps");
 +    config.mouseSensitivity = FindConfigFloat(document, "camera", "mouse_sensitivity");
@@ -1703,7 +1863,7 @@ index ea5a12b..c2784f7 100644
      if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
          value && (*value & ~0x10u) == 0) {
          config.disabledPostProcessingPaths = *value & 0x10u;
-@@ -618,6 +794,14 @@ inline std::string FormatString(std::string_view value) {
+@@ -618,6 +946,14 @@ inline std::string FormatString(std::string_view value) {
      return toml::format(toml::value(std::string(value)));
  }
  
@@ -1718,7 +1878,7 @@ index ea5a12b..c2784f7 100644
  inline bool SetResolutionMultiplier(float value) {
      Mutable().resolutionMultiplier = value;
      std::ostringstream formatted;
-@@ -665,6 +849,14 @@ inline bool SetDisplayMode(std::string value) {
+@@ -665,6 +1001,14 @@ inline bool SetDisplayMode(std::string value) {
      return WriteSetting("video", "display_mode", FormatString(value));
  }
  
@@ -1733,7 +1893,7 @@ index ea5a12b..c2784f7 100644
  inline bool SetSkipUnreadyPipelines(bool value) {
      Mutable().skipUnreadyPipelines = value;
      return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
-@@ -680,11 +872,148 @@ inline bool SetDisableCopyFilter(bool value) {
+@@ -680,11 +1024,241 @@ inline bool SetDisableCopyFilter(bool value) {
      return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
  }
  
@@ -1773,6 +1933,44 @@ index ea5a12b..c2784f7 100644
 +inline bool SetTextureDumps(bool value) {
 +    Mutable().textureDumps = value;
 +    return WriteSetting("video", "texture_dumps", value ? "true" : "false");
++}
++
++inline constexpr int kMinOverlayUiScalePercent = 50;
++inline constexpr int kMaxOverlayUiScalePercent = 300;
++
++// 0 = auto.
++inline bool SetOverlayUiScalePercent(int percent) {
++    if (percent != 0) {
++        percent = std::clamp(percent, kMinOverlayUiScalePercent, kMaxOverlayUiScalePercent);
++    }
++    Mutable().overlayUiScalePercent = percent;
++    return WriteSetting("overlay", "ui_scale", percent == 0 ? FormatString("auto") : std::to_string(percent));
++}
++
++inline constexpr int kMinOverlayOpacityPercent = 20;
++inline constexpr int kMaxOverlayOpacityPercent = 100;
++
++inline bool SetOverlayTheme(std::string_view value) {
++    Mutable().overlayTheme = std::string(value);
++    return WriteSetting("overlay", "theme", FormatString(value));
++}
++
++inline bool SetOverlayOpacityPercent(int percent) {
++    percent = std::clamp(percent, kMinOverlayOpacityPercent, kMaxOverlayOpacityPercent);
++    Mutable().overlayOpacity = percent;
++    return WriteSetting("overlay", "opacity", std::to_string(percent));
++}
++
++// key: "background", "accent" or "text"; rgb: 0xRRGGBB, saved as "#RRGGBB".
++inline bool SetOverlayColor(std::string_view key, uint32_t rgb) {
++    char value[8];
++    std::snprintf(value, sizeof(value), "#%06X", static_cast<unsigned>(rgb & 0xFFFFFFu));
++    auto& config = Mutable();
++    if (key == "background") config.overlayBackground = std::string(value);
++    else if (key == "accent") config.overlayAccent = std::string(value);
++    else if (key == "text") config.overlayText = std::string(value);
++    else return false;
++    return WriteSetting("overlay", key, FormatString(value));
 +}
 +
  inline bool SetShowFps(bool value) {
@@ -1874,6 +2072,61 @@ index ea5a12b..c2784f7 100644
 +    return WriteSetting("video", "normal_map_character_strength", formatted.str());
 +}
 +
++inline bool SetHdrMode(std::string_view value) {
++    Mutable().hdrMode = std::string(value);
++    return WriteSetting("video", "hdr", FormatString(value));
++}
++
++inline bool SetHdrFormat(std::string_view value) {
++    Mutable().hdrFormat = std::string(value);
++    return WriteSetting("video", "hdr_format", FormatString(value));
++}
++
++// One setter for the HDR numbers: key is the [video] key, member the field it fills.
++inline bool SetHdrNumber(std::string_view key, std::optional<float> RuntimeUserConfig::*member, float value) {
++    Mutable().*member = value;
++    std::ostringstream formatted;
++    formatted << value;
++    return WriteSetting("video", key, formatted.str());
++}
++
++// Anti-aliasing and ambient occlusion ([video] msaa, smaa, ssao*). msaa applies at the next start.
++inline bool SetMsaa(uint32_t samples) {
++    Mutable().msaa = samples;
++    return WriteSetting("video", "msaa", std::to_string(samples));
++}
++
++inline bool SetSmaa(bool value) {
++    Mutable().smaa = value;
++    return WriteSetting("video", "smaa", value ? "true" : "false");
++}
++
++inline bool SetSsao(bool value) {
++    Mutable().ssao = value;
++    return WriteSetting("video", "ssao", value ? "true" : "false");
++}
++
++// Cel shading ([video] cel_*). The numbers go through SetHdrNumber (any [video] float key).
++inline bool SetCelShading(bool value) {
++    Mutable().celShading = value;
++    return WriteSetting("video", "cel_shading", value ? "true" : "false");
++}
++
++inline bool SetCelKeepUi(bool value) {
++    Mutable().celKeepUi = value;
++    return WriteSetting("video", "cel_keep_ui", value ? "true" : "false");
++}
++
++inline bool SetCel2dScreens(bool value) {
++    Mutable().cel2dScreens = value;
++    return WriteSetting("video", "cel_2d_screens", value ? "true" : "false");
++}
++
++inline bool SetCelOutlineColor(std::string_view value) {
++    Mutable().celOutlineColor = std::string(value);
++    return WriteSetting("video", "cel_outline_color", FormatString(value));
++}
++
 +inline bool SetMaxDetail(bool value) {
 +    Mutable().maxDetail = value;
 +    return WriteSetting("video", "max_detail", value ? "true" : "false");
@@ -1882,7 +2135,7 @@ index ea5a12b..c2784f7 100644
  inline bool SetDisabledPostProcessingPaths(uint32_t value) {
      Mutable().disabledPostProcessingPaths = value;
      std::ostringstream formatted;
-@@ -719,6 +1048,20 @@ inline bool SetRumbleEnabled(bool value) {
+@@ -719,6 +1293,20 @@ inline bool SetRumbleEnabled(bool value) {
      return WriteSetting("controller", "rumble", value ? "true" : "false");
  }
  
@@ -1903,7 +2156,7 @@ index ea5a12b..c2784f7 100644
  inline bool MotionTrickEnabled(bool fallback = false) {
      return Get().motionTrick.value_or(fallback);
  }
-@@ -848,6 +1191,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
+@@ -848,6 +1436,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
      return Get().windowHeight.value_or(fallback);
  }
  
@@ -1914,7 +2167,7 @@ index ea5a12b..c2784f7 100644
  inline float ResolutionMultiplier(float fallback = 1.0f) {
      return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
  }
-@@ -979,10 +1326,146 @@ inline bool DisableCopyFilter(bool fallback = true) {
+@@ -979,10 +1571,266 @@ inline bool DisableCopyFilter(bool fallback = true) {
      return Get().disableCopyFilter.value_or(fallback);
  }
  
@@ -1981,6 +2234,49 @@ index ea5a12b..c2784f7 100644
 +    return Get().fastForwardButton.value_or(std::move(fallback));
 +}
 +
++// The F10 menu scale in percent, 0 = auto (the default).
++inline int OverlayUiScalePercent() {
++    const int64_t value = Get().overlayUiScalePercent.value_or(0);
++    if (value == 0) {
++        return 0;
++    }
++    return static_cast<int>(std::clamp<int64_t>(value, kMinOverlayUiScalePercent, kMaxOverlayUiScalePercent));
++}
++
++// The F10 window's theme key ("royal" by default; settings_overlay.cpp has the list).
++inline std::string OverlayTheme() {
++    return Get().overlayTheme.value_or("royal");
++}
++
++// The F10 window's background opacity in percent (20-100, 85 by default).
++inline int OverlayOpacityPercent() {
++    const int64_t value = Get().overlayOpacity.value_or(85);
++    return static_cast<int>(std::clamp<int64_t>(value, kMinOverlayOpacityPercent, kMaxOverlayOpacityPercent));
++}
++
++// A custom color of the F10 window ("background", "accent", "text"), 0xRRGGBB; a bad value gives
++// fallback.
++inline uint32_t OverlayColor(std::string_view key, uint32_t fallback) {
++    const auto& config = Get();
++    const std::optional<std::string>& value = key == "background" ? config.overlayBackground
++                                            : key == "accent"     ? config.overlayAccent
++                                                                  : config.overlayText;
++    if (!value) return fallback;
++    std::string_view text = *value;
++    if (!text.empty() && text.front() == '#') text.remove_prefix(1);
++    if (text.size() != 6) return fallback;
++    uint32_t color = 0;
++    for (const char c : text) {
++        uint32_t digit = 0;
++        if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
++        else if (c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
++        else return fallback;
++        color = (color << 4) | digit;
++    }
++    return color;
++}
++
  inline bool ShowFps(bool fallback = true) {
      return Get().showFps.value_or(fallback);
  }
@@ -2024,6 +2320,83 @@ index ea5a12b..c2784f7 100644
 +
 +inline bool NormalMaps(bool fallback = true) { return Get().normalMaps.value_or(fallback); }
 +
++// HDR output: "off", "on" or "auto".
++inline std::string HdrMode() {
++    const auto& value = Get().hdrMode;
++    if (value && (*value == "on" || *value == "auto" || *value == "off")) {
++        return *value;
++    }
++    return "off";
++}
++inline std::string HdrFormat() {
++    const auto& value = Get().hdrFormat;
++    return value && *value == "scrgb" ? "scrgb" : "hdr10";
++}
++inline float HdrNumber(const std::optional<float>& value, float fallback, float low, float high) {
++    const float v = value.value_or(fallback);
++    return std::isfinite(v) ? std::clamp(v, low, high) : fallback;
++}
++inline float HdrPeakNits() {
++    const float v = HdrNumber(Get().hdrPeakNits, 0.0f, 0.0f, 10000.0f);
++    return v < 100.0f ? 0.0f : v;
++}
++inline float HdrPaperWhiteNits() { return HdrNumber(Get().hdrPaperWhiteNits, 200.0f, 40.0f, 1000.0f); }
++inline float HdrGamma() { return HdrNumber(Get().hdrGamma, 2.2f, 1.6f, 3.0f); }
++inline float HdrContrast() { return HdrNumber(Get().hdrContrast, 100.0f, 50.0f, 150.0f); }
++inline float HdrSaturation() { return HdrNumber(Get().hdrSaturation, 100.0f, 0.0f, 200.0f); }
++inline float HdrHighlights() { return HdrNumber(Get().hdrHighlights, 30.0f, 0.0f, 100.0f); }
++
++// WebGPU only promises 1 and 4 samples, so any other value means off.
++inline uint32_t Msaa() { return Get().msaa.value_or(1) == 4 ? 4u : 1u; }
++inline bool Smaa() { return Get().smaa.value_or(false); }
++inline bool Ssao() { return Get().ssao.value_or(false); }
++// Defaults = Liara's tuned settings (2026-12-04): strength 100 %, size 1.0 (0.6 world units), softness 7 %.
++inline constexpr float kSsaoWorldUnitsPerSize = 0.6f;
++inline float SsaoStrength() { return HdrNumber(Get().ssaoStrength, 100.0f, 0.0f, 100.0f); }
++inline float SsaoSize() {
++    if (Get().ssaoSize) return HdrNumber(Get().ssaoSize, 1.0f, 0.5f, 5.0f);
++    if (const auto& radius = Get().ssaoRadius; radius && std::isfinite(*radius)) {
++        return std::clamp(*radius / kSsaoWorldUnitsPerSize, 0.5f, 5.0f);
++    }
++    return 1.0f;
++}
++inline float SsaoSoftness() { return HdrNumber(Get().ssaoSoftness, 7.0f, 0.0f, 100.0f); }
++
++inline bool CelShading() { return Get().celShading.value_or(false); }
++inline bool CelKeepUi() { return Get().celKeepUi.value_or(true); }
++inline bool Cel2dScreens() { return Get().cel2dScreens.value_or(true); }
++inline float CelBands() { return HdrNumber(Get().celBands, 4.0f, 2.0f, 8.0f); }
++inline float CelBandSoftness() { return HdrNumber(Get().celBandSoftness, 20.0f, 0.0f, 100.0f); }
++inline float CelOutlineStrength() { return HdrNumber(Get().celOutlineStrength, 70.0f, 0.0f, 100.0f); }
++inline float CelLineDetail() { return HdrNumber(Get().celLineDetail, 0.0f, 0.0f, 100.0f); }
++inline float CelHatching() { return HdrNumber(Get().celHatching, 0.0f, 0.0f, 100.0f); }
++inline float CelPaper() { return HdrNumber(Get().celPaper, 0.0f, 0.0f, 100.0f); }
++inline float CelWarmth() { return HdrNumber(Get().celWarmth, 0.0f, 0.0f, 100.0f); }
++inline float CelWatercolour() { return HdrNumber(Get().celWatercolour, 0.0f, 0.0f, 100.0f); }
++inline float CelTextureDetail() { return HdrNumber(Get().celTextureDetail, 0.0f, 0.0f, 100.0f); }
++inline float CelAnimation() { return HdrNumber(Get().celAnimation, 0.0f, 0.0f, 24.0f); }
++inline float CelVignette() { return HdrNumber(Get().celVignette, 0.0f, 0.0f, 100.0f); }
++inline float CelOutlineThickness() { return HdrNumber(Get().celOutlineThickness, 1.0f, 0.5f, 4.0f); }
++// "#RRGGBB" -> 0xRRGGBB; a bad value gives the default (very dark brown).
++inline uint32_t CelOutlineColor() {
++    constexpr uint32_t fallback = 0x140F0D;
++    const auto& value = Get().celOutlineColor;
++    if (!value) return fallback;
++    std::string_view text = *value;
++    if (!text.empty() && text.front() == '#') text.remove_prefix(1);
++    if (text.size() != 6) return fallback;
++    uint32_t color = 0;
++    for (const char c : text) {
++        uint32_t digit = 0;
++        if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
++        else if (c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
++        else return fallback;
++        color = (color << 4) | digit;
++    }
++    return color;
++}
++
 +inline float NormalMapStrength(float fallback = 100.0f) {
 +    const float value = Get().normalMapStrength.value_or(fallback);
 +    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : fallback;
@@ -2061,7 +2434,7 @@ index ea5a12b..c2784f7 100644
  inline bool TextureReplacements(bool fallback = false) {
      return Get().textureReplacements.value_or(fallback);
  }
-@@ -993,6 +1476,31 @@ inline bool TextureDumps(bool fallback = false) {
+@@ -993,6 +1841,31 @@ inline bool TextureDumps(bool fallback = false) {
      return Get().textureDumps.value_or(fallback);
  }
  
@@ -2093,7 +2466,7 @@ index ea5a12b..c2784f7 100644
  inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
      return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
  }
-@@ -1036,7 +1544,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
+@@ -1036,7 +1909,19 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
  // The extracted DATA directory. Empty when nothing is configured.
  inline std::filesystem::path ResolvedDvdRoot() {
      const std::string configured = DvdRoot();
@@ -2114,7 +2487,7 @@ index ea5a12b..c2784f7 100644
  }
  
  /// The canonical Retro Rewind installation the frontend owns, or "" when none is recorded.
-@@ -1102,6 +1622,9 @@ inline void LogLoadedConfig() {
+@@ -1102,6 +1987,9 @@ inline void LogLoadedConfig() {
              if (config.textureDumps) {
                  std::cout << " texture_dumps=" << (*config.textureDumps ? "true" : "false");
              }
@@ -2125,10 +2498,10 @@ index ea5a12b..c2784f7 100644
                  std::cout << " audio_volume=" << *config.audioVolume;
              }
 diff --git a/runtime/include/settings_overlay.h b/runtime/include/settings_overlay.h
-index 631eb3a..b8b1c47 100644
+index 631eb3a..447d7b3 100644
 --- a/runtime/include/settings_overlay.h
 +++ b/runtime/include/settings_overlay.h
-@@ -1,5 +1,7 @@
+@@ -1,17 +1,24 @@
  #pragma once
  
 +#include <string>
@@ -2136,7 +2509,14 @@ index 631eb3a..b8b1c47 100644
  #include <aurora/aurora.h>
  #include <aurora/event.h>
  
-@@ -12,6 +14,9 @@ void Draw() noexcept;
+ namespace settings_overlay {
+ // Apply persistent controller settings once Aurora has discovered host devices.
+ void InitializeRuntimeSettings() noexcept;
++// Hands the saved HDR settings to aurora; main calls it before aurora_initialize so HDR starts at once.
++void ApplyHdrSettings() noexcept;
+ // Draw the F10 settings bar before each Aurora present.
+ void HandleEvents(const AuroraEvent* events) noexcept;
+ void Draw() noexcept;
  bool StartupScreenVisible() noexcept;
  void NotifyStrapInputAccepted() noexcept;
  void AdvancePresentedFrame() noexcept;
@@ -10112,10 +10492,10 @@ index 108e4fd..6dacb4f 100644
                      if (fmt.cnt == GX_CLR_RGB) {
 diff --git a/runtime/src/hle/gx/gx_frame_trace.cpp b/runtime/src/hle/gx/gx_frame_trace.cpp
 new file mode 100644
-index 0000000..8a02701
+index 0000000..6e16c60
 --- /dev/null
 +++ b/runtime/src/hle/gx/gx_frame_trace.cpp
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,237 @@
 +#include "gx_frame_trace.h"
 +
 +#include "runtime_log.h"
@@ -10123,7 +10503,12 @@ index 0000000..8a02701
 +#include <atomic>
 +#include <cstdarg>
 +#include <chrono>
++#include <condition_variable>
 +#include <cstdio>
++#include <deque>
++#include <mutex>
++#include <string>
++#include <thread>
 +
 +namespace GxFrameTrace {
 +namespace {
@@ -10149,6 +10534,89 @@ index 0000000..8a02701
 +constexpr int kAutoGapFrames = 60;
 +std::atomic<int> g_autoTracesLeft{0};
 +int g_framesSinceAuto = 0;
++
++// The trace lines do not go to the log one by one: a traced frame has thousands of lines, and each
++// write to stderr waits for the log file, so the game stopped for more than one second per traced
++// frame. The lines collect in memory, and at the end of each frame a background thread writes them.
++struct TraceWriter {
++    std::mutex bufferMutex;
++    std::string buffer; // lines of the frame being drawn
++    std::mutex queueMutex;
++    std::condition_variable wake;
++    std::deque<std::string> queue; // finished frames, oldest first
++    size_t queuedBytes = 0;
++    bool started = false;
++};
++// If the writer falls this far behind, the next frames are not written (the log says so).
++constexpr size_t kMaxQueuedBytes = 64u * 1024u * 1024u;
++
++// Never deleted: the writer thread can still run while the process exits.
++TraceWriter& Writer() {
++    static TraceWriter* writer = new TraceWriter();
++    return *writer;
++}
++
++void WriterLoop(TraceWriter* w) {
++    for (;;) {
++        std::string chunk;
++        {
++            std::unique_lock<std::mutex> lock(w->queueMutex);
++            w->wake.wait(lock, [w] { return !w->queue.empty(); });
++            chunk = std::move(w->queue.front());
++            w->queue.pop_front();
++            w->queuedBytes -= chunk.size();
++        }
++        std::fwrite(chunk.data(), 1, chunk.size(), stderr);
++    }
++}
++
++// One line of the trace, into the memory buffer. `text` is the complete line, with its line end.
++void Emit(const char* text) {
++    TraceWriter& w = Writer();
++    std::lock_guard<std::mutex> lock(w.bufferMutex);
++    w.buffer += "[" RT_TAG_GX "] ";
++    w.buffer += text;
++}
++
++void EmitF(const char* format, ...)
++#if defined(__GNUC__) || defined(__clang__)
++    __attribute__((format(printf, 1, 2)))
++#endif
++    ;
++void EmitF(const char* format, ...) {
++    char text[640];
++    va_list args;
++    va_start(args, format);
++    std::vsnprintf(text, sizeof(text), format, args);
++    va_end(args);
++    Emit(text);
++}
++
++// Gives the lines collected so far to the writer thread. Called at the end of each frame.
++void FlushToWriter() {
++    TraceWriter& w = Writer();
++    std::string chunk;
++    {
++        std::lock_guard<std::mutex> lock(w.bufferMutex);
++        if (w.buffer.empty()) {
++            return;
++        }
++        chunk.swap(w.buffer);
++    }
++    std::lock_guard<std::mutex> lock(w.queueMutex);
++    if (w.queuedBytes + chunk.size() > kMaxQueuedBytes) {
++        w.queue.emplace_back("[" RT_TAG_GX "] [gx-trace] the log writer is behind; the lines of a frame are left out\n");
++        w.queuedBytes += w.queue.back().size();
++    } else {
++        w.queuedBytes += chunk.size();
++        w.queue.push_back(std::move(chunk));
++    }
++    if (!w.started) {
++        w.started = true;
++        std::thread(WriterLoop, &w).detach();
++    }
++    w.wake.notify_one();
++}
 +} // namespace
 +
 +static void StartTrace(int frames) {
@@ -10156,7 +10624,7 @@ index 0000000..8a02701
 +    g_frame.store(0);
 +    g_line.store(0);
 +    g_framesLeft.store(frames);
-+    RT_LOGF(RT_TAG_GX, "[gx-trace] tracing the next %d frames\n", frames);
++    EmitF("[gx-trace] tracing the next %d frames\n", frames);
 +}
 +
 +void Request(int frames) {
@@ -10185,11 +10653,10 @@ index 0000000..8a02701
 +    std::vsnprintf(text, sizeof(text), format, args);
 +    va_end(args);
 +    if (line == kLinesPerFrame) {
-+        RT_LOGF(RT_TAG_GX, "[gx-trace] frame %d: more than %d lines, the rest is left out\n", g_frame.load(),
-+                kLinesPerFrame);
++        EmitF("[gx-trace] frame %d: more than %d lines, the rest is left out\n", g_frame.load(), kLinesPerFrame);
 +        return;
 +    }
-+    RT_LOGF(RT_TAG_GX, "[gx-trace] frame %d: %s\n", g_frame.load(), text);
++    EmitF("[gx-trace] frame %d: %s\n", g_frame.load(), text);
 +}
 +
 +void CountDraw() { g_drawsThisFrame.fetch_add(1, std::memory_order_relaxed); }
@@ -10256,12 +10723,13 @@ index 0000000..8a02701
 +    if (!Active()) {
 +        return;
 +    }
-+    RT_LOGF(RT_TAG_GX, "[gx-trace] frame %d ends (%d lines)\n", g_frame.load(), g_line.load());
++    EmitF("[gx-trace] frame %d ends (%d lines)\n", g_frame.load(), g_line.load());
 +    g_frame.fetch_add(1);
 +    g_line.store(0);
 +    if (g_framesLeft.fetch_sub(1) == 1) {
-+        RT_LOGF(RT_TAG_GX, "[gx-trace] done\n");
++        EmitF("[gx-trace] done\n");
 +    }
++    FlushToWriter();
 +}
 +
 +} // namespace GxFrameTrace
@@ -12232,6 +12700,176 @@ index 0000000..eb40940
 +float LifeKing_CameraWedgeScale();
 +// And how far back (away from the king, level) the wedge's tip goes, 0 when Modern does not hold the view.
 +float LifeKing_CameraCullPullBack();
+diff --git a/runtime/src/hle/lifeking_discord.cpp b/runtime/src/hle/lifeking_discord.cpp
+new file mode 100644
+index 0000000..f06e7f9
+--- /dev/null
++++ b/runtime/src/hle/lifeking_discord.cpp
+@@ -0,0 +1,144 @@
++// My Life as a King (WFCPGD): Discord status (Rich Presence), "Chapter 2 / Day 37" (Liara).
++//
++// Where the values come from: the scripts keep them in the ArchGame object (::game.getChapter(),
++// ::game.getDay(); chapters 1-4 set by the story events, day 1 on a new game, 0 before a game is
++// loaded, -1 while the game ends). port/lk-tools/discord.nut reads them once a frame (after the menu
++// mouse, MenuManager.updateAction) and sends "#lk:discord:<chapter>:<day>" through the game's
++// setTextBoxText when one changes (hle/lifeking_options.cpp calls Report).
++//
++// How it reaches Discord: discord_presence.cpp (local IPC pipe of the Discord app, no account, no
++// token, nothing on the network). The game thread only stores the values; a thread of its own sends
++// them, so a slow or missing Discord never stops the game. Without Discord the pipe is not found and
++// the thread tries again every 20 seconds. Off (F10 or [discord] enabled = false): the pipe is closed
++// and Discord removes the status.
++#include "lifeking_discord.h"
++
++#include "discord_presence.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++
++#include <imgui.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++#include <string>
++#include <thread>
++
++namespace lifeking_discord {
++namespace {
++constexpr auto kResendInterval = std::chrono::seconds(20);
++constexpr auto kPollInterval = std::chrono::milliseconds(250);
++
++std::atomic<int> g_chapter{0};
++std::atomic<int> g_day{0};
++std::atomic<uint32_t> g_version{0};
++// 0: off, 1: on, 2: not read from Config.toml yet.
++std::atomic<uint8_t> g_enabled{2};
++std::once_flag g_threadOnce;
++const int64_t g_startSeconds =
++    std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
++        .count();
++
++bool Enabled() {
++    uint8_t value = g_enabled.load(std::memory_order_relaxed);
++    if (value == 2) {
++        value = RuntimeConfigFile::DiscordPresenceEnabled(true) ? 1 : 0;
++        g_enabled.store(value, std::memory_order_relaxed);
++    }
++    return value == 1;
++}
++
++std::string Details(int chapter, int day) {
++    if (day <= 0) return "On the title screen";
++    if (chapter >= 1 && chapter <= 4) return "Chapter " + std::to_string(chapter);
++    return "Day " + std::to_string(day);
++}
++
++std::string State(int chapter, int day) {
++    if (day <= 0 || chapter < 1 || chapter > 4) return {};
++    return "Day " + std::to_string(day);
++}
++
++DiscordPresence::Activity BuildActivity() {
++    const int chapter = g_chapter.load(std::memory_order_relaxed);
++    const int day = g_day.load(std::memory_order_relaxed);
++    DiscordPresence::Activity activity;
++    activity.details = Details(chapter, day);
++    activity.state = State(chapter, day);
++    // An image named "kinglife" in the Discord application's Rich Presence assets, if it has one.
++    activity.largeImageKey = "kinglife";
++    activity.largeImageText = "My Life as a King";
++    activity.startTimestamp = g_startSeconds;
++    return activity;
++}
++
++void Worker() {
++    using Clock = std::chrono::steady_clock;
++    bool clientSet = false;
++    uint32_t sentVersion = 0;
++    Clock::time_point sentAt{};
++    for (;;) {
++        std::this_thread::sleep_for(kPollInterval);
++        if (!Enabled()) {
++            if (clientSet) {
++                DiscordPresence::Shutdown();
++                clientSet = false;
++                RT_LOGF("lifeking", "discord: off\n");
++            }
++            continue;
++        }
++        const uint32_t version = g_version.load(std::memory_order_acquire);
++        const auto now = Clock::now();
++        if (clientSet && version == sentVersion && now - sentAt < kResendInterval) {
++            continue;
++        }
++        if (!clientSet) {
++            DiscordPresence::SetClient(RuntimeConfigFile::DiscordClientId());
++            clientSet = true;
++        }
++        // Sent again every 20 seconds: Discord started after the game, or restarted, gets it then.
++        DiscordPresence::SetActivity(BuildActivity());
++        sentVersion = version;
++        sentAt = now;
++    }
++}
++
++void StartThread() {
++    std::call_once(g_threadOnce, [] { std::thread(Worker).detach(); });
++}
++} // namespace
++
++void Report(int chapter, int day) {
++    const int oldChapter = g_chapter.exchange(chapter, std::memory_order_relaxed);
++    const int oldDay = g_day.exchange(day, std::memory_order_relaxed);
++    g_version.fetch_add(1, std::memory_order_release);
++    if (oldChapter != chapter || (oldDay <= 0) != (day <= 0)) {
++        RT_LOGF("lifeking", "discord: chapter %d, day %d\n", chapter, day);
++    }
++    StartThread();
++}
++
++void DrawSettings() {
++    bool enabled = Enabled();
++    if (ImGui::Checkbox("Discord status (chapter and day)", &enabled)) {
++        g_enabled.store(enabled ? 1 : 0, std::memory_order_relaxed);
++        g_version.fetch_add(1, std::memory_order_release);
++        RuntimeConfigFile::WriteSetting("discord", "enabled", enabled ? "true" : "false");
++        StartThread();
++    }
++    if (ImGui::IsItemHovered()) {
++        ImGui::SetTooltip("Shows the chapter and the day on your Discord profile.\n"
++                          "Needs the Discord app on this computer. Nothing is sent to the internet by the game.\n"
++                          "Config.toml [discord] client_id: the Discord application whose name Discord shows.");
++    }
++    if (enabled) {
++        const int chapter = g_chapter.load(std::memory_order_relaxed);
++        const int day = g_day.load(std::memory_order_relaxed);
++        const std::string state = State(chapter, day);
++        ImGui::TextDisabled("Shows: %s%s%s", Details(chapter, day).c_str(), state.empty() ? "" : " / ",
++                            state.c_str());
++    }
++}
++} // namespace lifeking_discord
+diff --git a/runtime/src/hle/lifeking_discord.h b/runtime/src/hle/lifeking_discord.h
+new file mode 100644
+index 0000000..7e53e5f
+--- /dev/null
++++ b/runtime/src/hle/lifeking_discord.h
+@@ -0,0 +1,14 @@
++#pragma once
++// My Life as a King (WFCPGD): Discord status (Rich Presence) with the chapter and the day of the game.
++// The scripts send "#lk:discord:<chapter>:<day>" when one of them changes (port/lk-tools/discord.nut,
++// through hle/lifeking_options.cpp). See lifeking_discord.cpp.
++//
++// Config.toml: [discord] enabled (true by default; also F10 > Interface) and client_id (the Discord
++// application whose name Discord shows, "Playing <name>").
++
++namespace lifeking_discord {
++// Game thread: the chapter and the day the scripts read (day 0 or less: no game loaded).
++void Report(int chapter, int day);
++// F10 > Interface: the check box and what Discord shows now.
++void DrawSettings();
++} // namespace lifeking_discord
 diff --git a/runtime/src/hle/lifeking_menu_mouse.cpp b/runtime/src/hle/lifeking_menu_mouse.cpp
 new file mode 100644
 index 0000000..b45f703
@@ -13571,10 +14209,10 @@ index 0000000..48a97d0
 +}
 diff --git a/runtime/src/hle/lifeking_options.cpp b/runtime/src/hle/lifeking_options.cpp
 new file mode 100644
-index 0000000..cd28f6b
+index 0000000..6fc030b
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_options.cpp
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,87 @@
 +// The game's own Options menu (My Life as a King, WFCPGD) shows the F10 settings too.
 +//
 +// The menu is the script class MenuOption (rewritten by port/lk-tools/make_fps60_scripts.py, see
@@ -13585,6 +14223,7 @@ index 0000000..cd28f6b
 +// saved to Config.toml), and its answer, the values of the rows the menu shows, is what the text box
 +// gets. The answer is written on the guest stack below the caller's frame for the game's own call.
 +#include "hle_stubs.h"
++#include "hle/lifeking_discord.h"
 +#include "memory.h"
 +#include "settings_overlay.h"
 +
@@ -13593,6 +14232,7 @@ index 0000000..cd28f6b
 +#include "runtime_log.h"
 +
 +#include <cstdint>
++#include <cstdio>
 +#include <string>
 +
 +namespace {
@@ -13625,6 +14265,16 @@ index 0000000..cd28f6b
 +        if (logged < 40) {
 +            ++logged;
 +            RT_LOGF("lifeking", "script: %s\n", command.c_str() + 8);
++        }
++        return;
++    }
++    // "#lk:discord:<chapter>:<day>": the Discord status (port/lk-tools/discord.nut, hle/lifeking_discord.cpp);
++    // nothing is written to a text box.
++    if (command.rfind("#lk:discord:", 0) == 0) {
++        int chapter = 0;
++        int day = 0;
++        if (std::sscanf(command.c_str() + 12, "%d:%d", &chapter, &day) == 2) {
++            lifeking_discord::Report(chapter, day);
 +        }
 +        return;
 +    }
@@ -14179,6 +14829,576 @@ index 0000000..007be43
 +    g_skipCopyDest.store(dest, std::memory_order_relaxed);
 +}
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800B235C, LifeKing_DrawShadowMap);
+diff --git a/runtime/src/hle/lifeking_textlog.cpp b/runtime/src/hle/lifeking_textlog.cpp
+new file mode 100644
+index 0000000..93349e7
+--- /dev/null
++++ b/runtime/src/hle/lifeking_textlog.cpp
+@@ -0,0 +1,537 @@
++// My Life as a King (WFCPGD): the text log (F10 > Debug, [debug] text_log / text_log_overlay).
++//
++// Where the hook is: the game reads every text of its tables through one function, 0x800B39F0
++// (r3 the text manager, System 0x802B1B78 + 0xB40; r4 the text id). It walks the loaded tables
++// (12-byte slots from +0, count at +0x184; a slot holds the table, its entries and its text pool) and
++// returns r3 = the text's length in bytes, r4 = the text (UTF-8, in the loaded table, so French when a
++// language pack is in use), or 0/0 for an id no loaded table has. Its callers: 0x800B3584 (the text of
++// an id for the game, after the overrides set by the scripts: text boxes by id, messages, talk windows,
++// menus) and two script natives (0x8004C7C4, 0x8004C890) that hand a text to the scripts. So id, table
++// and the text shown are all known here, with no change to the scripts. The script functions that
++// take a ::TXT_* id (MenuTextBox.setText, setTextBoxTextID 0x80099320, addTextBoxTextID 0x80099548)
++// all end there. Texts that are not in the tables (drawn in textures, typed names, numbers the game
++// formats) are not logged; a text the scripts override by id (0x800B3584's map at +0x188) is not
++// either.
++//
++// The ids are unique across the tables (text0 0-7068, text1 100001-, text2 200001-, text3 300001-,
++// text4 400001-, texte 900001-, textVer2 1300001-, textPack14 1400001-, textPack15 1500001-), so the
++// table is known from the id.
++//
++// Cost: with both settings off the wrapper adds one relaxed atomic load to the game's call. On, a
++// lookup seen in the last 2 seconds (same id, same text) is skipped before its text is read, so a text
++// the game reads again every frame is logged once. The game thread only queues; the file is written
++// once a frame on the overlay's thread (DrawOverlay). The queue is bounded (4096 lines); the file is
++// rotated at 20 MB (lifeking_text_log.old.csv keeps the one before).
++//
++// The English text: when [console] language is not english, the English tables are read once, on a
++// thread of their own, from the game's own archives (content/00000002.app and the dlc folder, next to
++// dvd_root), so the "english" column is filled; until they are read it is empty (trad/work/scripts/
++// annoter_log.py fills it from the tables).
++#include "lifeking_textlog.h"
++
++#include "hle_stubs.h"
++#include "memory.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++
++#include "guest_abi/cpu_context.h"
++#include "guest_function_imports.h"
++
++#include <imgui.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++namespace {
++constexpr uint32_t kGetTableText = 0x800B39F0u;
++constexpr uint32_t kMaxTextBytes = 8192u;
++constexpr int64_t kRepeatWindowMs = 2000;
++constexpr size_t kRecentSlots = 64;
++constexpr size_t kMaxPending = 4096;
++constexpr size_t kOverlayLines = 8;
++constexpr uintmax_t kMaxFileBytes = 20u * 1024u * 1024u;
++constexpr const char* kFileName = "lifeking_text_log.csv";
++constexpr const char* kOldFileName = "lifeking_text_log.old.csv";
++constexpr const char* kHeader = "\xEF\xBB\xBFtime_ms;table;id;english;shown\n";
++
++using Clock = std::chrono::steady_clock;
++const Clock::time_point g_start = Clock::now();
++
++int64_t NowMs() {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_start).count();
++}
++
++// 0: off (nothing captured), 1: on; 2: not read from Config.toml yet.
++std::atomic<uint8_t> g_capture{2};
++std::once_flag g_initOnce;
++std::atomic<bool> g_fileOn{false};
++std::atomic<bool> g_overlayOn{false};
++// Set by the game's Options menu (game thread); Config.toml is written on the overlay's thread.
++std::atomic<bool> g_saveFilePending{false};
++
++struct Line {
++    int64_t timeMs;
++    uint32_t id;
++    std::string shown;
++};
++
++struct Recent {
++    uint32_t id = 0xFFFFFFFFu;
++    uint32_t text = 0;
++    int64_t lastMs = 0;
++};
++
++std::mutex g_mutex;  // g_recent, g_pending, g_overlay, g_dropped
++std::array<Recent, kRecentSlots> g_recent{};
++std::vector<Line> g_pending;
++std::deque<Line> g_overlay;
++uint64_t g_dropped = 0;
++
++// File state, overlay thread only.
++std::FILE* g_file = nullptr;
++uintmax_t g_fileBytes = 0;
++std::string g_fileError;
++
++// The English tables, filled once by their own thread.
++std::atomic<bool> g_englishStarted{false};
++std::atomic<bool> g_englishReady{false};
++std::atomic<bool> g_englishSame{false};  // [console] language english: the text shown is English
++std::unordered_map<uint32_t, std::string> g_english;
++
++const char* TableOf(uint32_t id) {
++    switch (id / 100000u) {
++    case 0: return "text0";
++    case 1: return "text1";
++    case 2: return "text2";
++    case 3: return "text3";
++    case 4: return "text4";
++    case 9: return "texte";
++    case 13: return "textVer2";
++    case 14: return "textPack14";
++    case 15: return "textPack15";
++    default: return "?";
++    }
++}
++
++bool ReadConfigBool(const toml::value& document, const char* key) {
++    return RuntimeConfigFile::FindConfigValue<bool>(document, "debug", key).value_or(false);
++}
++
++void UpdateCapture() {
++    g_capture.store(g_fileOn.load() || g_overlayOn.load() ? 1 : 0, std::memory_order_relaxed);
++}
++
++void Initialize() {
++    std::call_once(g_initOnce, [] {
++        bool file = false;
++        bool overlay = false;
++        try {
++            const std::filesystem::path path = RuntimeConfigFile::ResolveConfigPath();
++            std::ifstream input(path, std::ios::binary);
++            if (input) {
++                const toml::value document = toml::parse(input, RuntimeConfigFile::PathToUtf8(path));
++                file = ReadConfigBool(document, "text_log");
++                overlay = ReadConfigBool(document, "text_log_overlay");
++            }
++        } catch (...) {
++        }
++        g_fileOn.store(file);
++        g_overlayOn.store(overlay);
++        UpdateCapture();
++        if (file || overlay) {
++            RT_LOGF("lifeking", "text log: %s%s\n", file ? "file" : "", overlay ? " overlay" : "");
++        }
++    });
++}
++
++// ---------------------------------------------------------------- English tables
++uint32_t Be32(const std::vector<uint8_t>& data, size_t at) {
++    if (at + 4 > data.size()) return 0;
++    return (uint32_t(data[at]) << 24) | (uint32_t(data[at + 1]) << 16) | (uint32_t(data[at + 2]) << 8) |
++           uint32_t(data[at + 3]);
++}
++
++bool ReadAt(std::FILE* f, uint64_t offset, size_t size, std::vector<uint8_t>& out) {
++    out.resize(size);
++#if defined(_WIN32)
++    if (_fseeki64(f, static_cast<long long>(offset), SEEK_SET) != 0) return false;
++#else
++    if (std::fseek(f, static_cast<long>(offset), SEEK_SET) != 0) return false;
++#endif
++    return size == 0 || std::fread(out.data(), 1, size, f) == size;
++}
++
++// A LORD/TEXT table (make_lang_packs.py tbin_parse): header 0x30 bytes, first and end id at 0x28,
++// entries of 16 bytes (id, offset, length, reserved) from 0x30, then the text pool.
++void ParseTable(const std::vector<uint8_t>& data, std::unordered_map<uint32_t, std::string>& out) {
++    if (data.size() < 0x30 || std::memcmp(data.data(), "LORD", 4) != 0 || std::memcmp(data.data() + 8, "TEXT", 4) != 0) {
++        return;
++    }
++    const uint32_t first = Be32(data, 0x28);
++    const uint32_t end = Be32(data, 0x2C);
++    if (end < first || end - first > 200000u) return;
++    const size_t count = end - first;
++    const size_t pool = 0x30 + 16 * count;
++    for (size_t i = 0; i < count; ++i) {
++        const size_t at = 0x30 + 16 * i;
++        const uint32_t id = Be32(data, at);
++        const uint32_t offset = Be32(data, at + 4);
++        const uint32_t length = Be32(data, at + 8);
++        if (pool + size_t(offset) + length > data.size()) continue;
++        out.emplace(id, std::string(reinterpret_cast<const char*>(data.data()) + pool + offset, length));
++    }
++}
++
++// The *_en_us.tbin files of one U8 archive (u8pack.py): header magic 0x55AA382D, node table offset,
++// then 12-byte nodes (type, name offset, data offset, size) and the name table after them.
++void ReadArchiveTables(const std::filesystem::path& path, std::unordered_map<uint32_t, std::string>& out) {
++#if defined(_WIN32)
++    std::FILE* f = _wfopen(path.wstring().c_str(), L"rb");
++#else
++    std::FILE* f = std::fopen(path.string().c_str(), "rb");
++#endif
++    if (!f) return;
++    std::vector<uint8_t> header;
++    std::vector<uint8_t> nodes;
++    if (ReadAt(f, 0, 0x20, header) && Be32(header, 0) == 0x55AA382Du) {
++        const uint32_t root = Be32(header, 4);
++        const uint32_t headerSize = Be32(header, 8);
++        if (headerSize > 0 && headerSize < 64u * 1024u * 1024u && ReadAt(f, root, headerSize, nodes)) {
++            const uint32_t count = Be32(nodes, 8);
++            const size_t names = size_t(count) * 12;
++            for (uint32_t i = 1; i < count && names < nodes.size(); ++i) {
++                const uint32_t word = Be32(nodes, size_t(i) * 12);
++                if ((word >> 24) != 0) continue;  // a folder
++                const size_t nameAt = names + (word & 0xFFFFFFu);
++                if (nameAt >= nodes.size()) continue;
++                const char* begin = reinterpret_cast<const char*>(nodes.data()) + nameAt;
++                const std::string name(begin, strnlen(begin, nodes.size() - nameAt));
++                if (name.rfind("text", 0) != 0 || name.size() < 11 ||
++                    name.compare(name.size() - 11, 11, "_en_us.tbin") != 0) {
++                    continue;
++                }
++                std::vector<uint8_t> table;
++                if (ReadAt(f, Be32(nodes, size_t(i) * 12 + 4), Be32(nodes, size_t(i) * 12 + 8), table)) {
++                    ParseTable(table, out);
++                }
++            }
++        }
++    }
++    std::fclose(f);
++}
++
++void LoadEnglish() {
++    std::unordered_map<uint32_t, std::string> tables;
++    try {
++        const std::filesystem::path data = RuntimeConfigFile::ResolvedDvdRoot().parent_path();
++        std::error_code ec;
++        std::filesystem::path content = data / "content" / "00000002.app";
++        if (!std::filesystem::is_regular_file(content, ec)) {
++            content = data.parent_path() / "lifeking-mod60" / "content" / "00000002.app";
++        }
++        ReadArchiveTables(content, tables);
++        const std::filesystem::path dlc = data / "dlc";
++        if (std::filesystem::is_directory(dlc, ec)) {
++            for (const auto& entry : std::filesystem::directory_iterator(dlc, ec)) {
++                if (entry.path().extension() == ".app") ReadArchiveTables(entry.path(), tables);
++            }
++        }
++    } catch (...) {
++    }
++    RT_LOGF("lifeking", "text log: %zu English texts read\n", tables.size());
++    g_english = std::move(tables);
++    g_englishReady.store(true, std::memory_order_release);
++}
++
++void StartEnglish() {
++    if (g_englishStarted.exchange(true)) return;
++    if (RuntimeConfigFile::Language() == "english") {
++        g_englishSame.store(true);
++        return;
++    }
++    std::thread(LoadEnglish).detach();
++}
++
++// ---------------------------------------------------------------- game thread
++void Record(uint32_t id, uint32_t length, uint32_t text) {
++    const int64_t now = NowMs();
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        Recent* oldest = &g_recent[0];
++        for (Recent& slot : g_recent) {
++            if (slot.id == id && slot.text == text) {
++                const bool repeat = now - slot.lastMs < kRepeatWindowMs;
++                slot.lastMs = now;
++                if (repeat) return;
++                oldest = &slot;
++                break;
++            }
++            if (slot.lastMs < oldest->lastMs) oldest = &slot;
++        }
++        *oldest = Recent{id, text, now};
++    }
++    Line line{now, id, {}};
++    const uint32_t size = std::min(length, kMaxTextBytes);
++    if (text != 0) {
++        line.shown.resize(size);
++        for (uint32_t i = 0; i < size; ++i) {
++            line.shown[i] = static_cast<char>(Memory::Read8(text + i));
++        }
++        if (const size_t nul = line.shown.find('\0'); nul != std::string::npos) line.shown.resize(nul);
++    }
++    std::lock_guard<std::mutex> lock(g_mutex);
++    if (g_overlayOn.load(std::memory_order_relaxed)) {
++        g_overlay.push_back(line);
++        while (g_overlay.size() > kOverlayLines) g_overlay.pop_front();
++    }
++    if (g_fileOn.load(std::memory_order_relaxed)) {
++        if (g_pending.size() < kMaxPending) {
++            g_pending.push_back(std::move(line));
++        } else {
++            ++g_dropped;
++        }
++    }
++}
++
++// ---------------------------------------------------------------- overlay thread
++std::filesystem::path LogPath(const char* name) {
++    return RuntimeConfigFile::ResolveConfigPath().parent_path() / name;
++}
++
++void CloseFile() {
++    if (g_file) {
++        std::fclose(g_file);
++        g_file = nullptr;
++    }
++}
++
++bool OpenFile(bool truncate) {
++    CloseFile();
++    const std::filesystem::path path = LogPath(kFileName);
++    std::error_code ec;
++    std::filesystem::create_directories(path.parent_path(), ec);
++    uintmax_t size = truncate ? 0 : std::filesystem::file_size(path, ec);
++    if (ec) size = 0;
++#if defined(_WIN32)
++    g_file = _wfopen(path.wstring().c_str(), truncate ? L"wb" : L"ab");
++#else
++    g_file = std::fopen(path.string().c_str(), truncate ? "wb" : "ab");
++#endif
++    if (!g_file) {
++        g_fileError = "Cannot write " + RuntimeConfigFile::PathToUtf8(path);
++        return false;
++    }
++    g_fileError.clear();
++    g_fileBytes = size;
++    if (size == 0) {
++        std::fputs(kHeader, g_file);
++        g_fileBytes = std::strlen(kHeader);
++    }
++    return true;
++}
++
++void Rotate() {
++    CloseFile();
++    std::error_code ec;
++    std::filesystem::remove(LogPath(kOldFileName), ec);
++    std::filesystem::rename(LogPath(kFileName), LogPath(kOldFileName), ec);
++    OpenFile(true);
++}
++
++void AppendField(std::string& out, std::string_view field) {
++    if (field.find_first_of(";\"\r\n") == std::string_view::npos) {
++        out += field;
++        return;
++    }
++    out += '"';
++    for (const char c : field) {
++        if (c == '"') out += '"';
++        out += c;
++    }
++    out += '"';
++}
++
++void WritePending() {
++    std::vector<Line> lines;
++    uint64_t dropped = 0;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        if (g_pending.empty() && g_dropped == 0) return;
++        lines.swap(g_pending);
++        dropped = g_dropped;
++        g_dropped = 0;
++    }
++    if (!g_fileOn.load()) return;
++    if (!g_file && !OpenFile(false)) return;
++    const bool englishReady = g_englishReady.load(std::memory_order_acquire);
++    const bool englishSame = g_englishSame.load();
++    std::string out;
++    for (const Line& line : lines) {
++        out += std::to_string(line.timeMs);
++        out += ';';
++        out += TableOf(line.id);
++        out += ';';
++        out += std::to_string(line.id);
++        out += ';';
++        if (englishSame) {
++            AppendField(out, line.shown);
++        } else if (englishReady) {
++            if (const auto it = g_english.find(line.id); it != g_english.end()) AppendField(out, it->second);
++        }
++        out += ';';
++        AppendField(out, line.shown);
++        out += '\n';
++    }
++    if (dropped != 0) {
++        out += std::to_string(NowMs()) + ";?;;;\"(" + std::to_string(dropped) + " lines dropped: too many at once)\"\n";
++    }
++    std::fwrite(out.data(), 1, out.size(), g_file);
++    std::fflush(g_file);
++    g_fileBytes += out.size();
++    if (g_fileBytes >= kMaxFileBytes) Rotate();
++}
++
++void SetFileOn(bool on) {
++    g_fileOn.store(on);
++    UpdateCapture();
++    if (on) {
++        StartEnglish();
++    } else {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        g_pending.clear();
++        g_dropped = 0;
++    }
++}
++
++void SetOverlayOn(bool on) {
++    g_overlayOn.store(on);
++    UpdateCapture();
++    if (!on) {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        g_overlay.clear();
++    }
++}
++
++// A text for one line of the overlay: no line breaks, at most 70 characters (UTF-8 kept whole).
++std::string OverlayText(const std::string& text) {
++    std::string out;
++    size_t characters = 0;
++    for (size_t i = 0; i < text.size(); ++i) {
++        const unsigned char c = static_cast<unsigned char>(text[i]);
++        if ((c & 0xC0) != 0x80) {
++            if (++characters > 70) {
++                out += "...";
++                break;
++            }
++        }
++        out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : text[i];
++    }
++    return out;
++}
++} // namespace
++
++extern "C" void LifeKing_GetTableText(CpuContext* ctx) {
++    const uint32_t id = ctx->gpr[4];
++    GuestFunctions::BaseTranslation(kGetTableText)(ctx);
++    const uint8_t capture = g_capture.load(std::memory_order_relaxed);
++    if (capture == 0) return;
++    if (capture == 2) {
++        Initialize();
++        if (g_capture.load(std::memory_order_relaxed) == 0) return;
++    }
++    Record(id, ctx->gpr[3], ctx->gpr[4]);
++}
++FOREIGN_GAME_WRAPPER(WFCPGD, 800B39F0, LifeKing_GetTableText);
++
++namespace lifeking_textlog {
++void DrawSettings() {
++    Initialize();
++    bool file = g_fileOn.load();
++    if (ImGui::Checkbox("Text log (ID of shown text)", &file)) {
++        SetFileOn(file);
++        RuntimeConfigFile::WriteSetting("debug", "text_log", file ? "true" : "false");
++    }
++    if (ImGui::IsItemHovered()) {
++        ImGui::SetTooltip("Writes each text the game shows from its text tables, with its table and ID,\n"
++                          "to %s next to Config.toml (time_ms;table;id;english;shown).", kFileName);
++    }
++    bool overlay = g_overlayOn.load();
++    if (ImGui::Checkbox("Text log overlay (last 8 texts)", &overlay)) {
++        SetOverlayOn(overlay);
++        RuntimeConfigFile::WriteSetting("debug", "text_log_overlay", overlay ? "true" : "false");
++    }
++    ImGui::TextDisabled("%s", RuntimeConfigFile::PathToUtf8(LogPath(kFileName)).c_str());
++    if (!g_fileError.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", g_fileError.c_str());
++    if (ImGui::Button("Clear the log")) {
++        if (g_fileOn.load()) {
++            OpenFile(true);
++        } else {
++            CloseFile();
++            std::error_code ec;
++            std::filesystem::remove(LogPath(kFileName), ec);
++        }
++    }
++}
++
++void DrawOverlay() {
++    Initialize();
++    if (g_saveFilePending.exchange(false)) {
++        RuntimeConfigFile::WriteSetting("debug", "text_log", g_fileOn.load() ? "true" : "false");
++    }
++    if (g_fileOn.load()) {
++        StartEnglish();
++        WritePending();
++    } else if (g_file) {
++        CloseFile();
++    }
++    if (!g_overlayOn.load()) return;
++    std::vector<std::string> rows;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        for (auto it = g_overlay.rbegin(); it != g_overlay.rend(); ++it) {
++            rows.push_back(std::string(TableOf(it->id)) + ":" + std::to_string(it->id) + "  " + OverlayText(it->shown));
++        }
++    }
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    // The font and the style follow the F10 menu scale (settings_overlay.cpp); the margin too.
++    const float margin = 8.0f * ImGui::GetFontSize() / 13.0f;
++    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + margin, viewport->Pos.y + viewport->Size.y - margin),
++                            ImGuiCond_Always, ImVec2(0.0f, 1.0f));
++    ImGui::SetNextWindowBgAlpha(0.6f);
++    if (ImGui::Begin("Text log overlay", nullptr,
++                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
++                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
++        if (rows.empty()) {
++            ImGui::TextDisabled("Text log: no text yet");
++        }
++        for (const std::string& row : rows) {
++            ImGui::TextUnformatted(row.c_str());
++        }
++    }
++    ImGui::End();
++}
++
++std::string GameMenuValue(int step) {
++    Initialize();
++    if (step != 0) {
++        const bool on = !g_fileOn.load();
++        SetFileOn(on);
++        g_saveFilePending.store(true);
++    }
++    return g_fileOn.load() ? "On" : "Off";
++}
++} // namespace lifeking_textlog
+diff --git a/runtime/src/hle/lifeking_textlog.h b/runtime/src/hle/lifeking_textlog.h
+new file mode 100644
+index 0000000..0825ddb
+--- /dev/null
++++ b/runtime/src/hle/lifeking_textlog.h
+@@ -0,0 +1,21 @@
++#pragma once
++// My Life as a King (WFCPGD): the text log. Every text the game takes from its text tables (text0-4,
++// texte, textVer2, textPack14, textPack15) is written with its table and id to
++// lifeking_text_log.csv, next to Config.toml, so that a text seen in the game can be found in the
++// translation review sheet (columns Table, ID). See lifeking_textlog.cpp.
++//
++// Config.toml: [debug] text_log (the file) and text_log_overlay (the last 8 texts in a corner of the
++// screen), both false by default, live from F10 > Debug and the game's Options menu (key text_log).
++
++#include <string>
++
++namespace lifeking_textlog {
++// F10 > Debug: the two check boxes, the file's place, "Clear the log".
++void DrawSettings();
++// Once a frame on the overlay's thread (settings_overlay Draw): writes what the game thread logged and,
++// when text_log_overlay is on, draws the last texts with their table:id.
++void DrawOverlay();
++// The game's Options menu (settings_overlay GameMenuValue, key "text_log"): step -1/1 turns it off/on,
++// 0 reads it. Returns "On" or "Off".
++std::string GameMenuValue(int step);
++} // namespace lifeking_textlog
 diff --git a/runtime/src/hle/lifeking_title.cpp b/runtime/src/hle/lifeking_title.cpp
 new file mode 100644
 index 0000000..ca50342
@@ -14228,10 +15448,10 @@ index 0000000..ca50342
 +FOREIGN_GAME_WRAPPER(WFCPGD, 800D125C, LifeKing_LogoThreadStep);
 diff --git a/runtime/src/hle/lifeking_ui_scale.cpp b/runtime/src/hle/lifeking_ui_scale.cpp
 new file mode 100644
-index 0000000..65c6c82
+index 0000000..9708bcd
 --- /dev/null
 +++ b/runtime/src/hle/lifeking_ui_scale.cpp
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,621 @@
 +// F10 "UI scale" for My Life as a King (WFCPGD): one size per kind of on-screen element.
 +//
 +// The game draws all its 2D interface with nw4r::lyt: a few layouts (menu_eu.arc: common, menu_build,
@@ -14259,6 +15479,8 @@ index 0000000..65c6c82
 +#include "guest_abi/cpu_context.h"
 +#include "guest_function_imports.h"
 +#include "runtime_log.h"
++
++#include <aurora/aurora.h>
 +
 +#include <atomic>
 +#include <cmath>
@@ -16202,7 +17424,7 @@ index 0000000..5467b9c
 +} // namespace LifeKingProfiler
 +#endif
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 56bec9f..4600dde 100644
+index 56bec9f..9b04e76 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -16344,6 +17566,15 @@ index 56bec9f..4600dde 100644
      return ReportFatalSehAndExit(info);
  }
  
+@@ -1376,7 +1463,7 @@ int RuntimeMain(int argc, char** argv) {
+         }
+         RuntimeConfigFile::LogLoadedConfig();
+         if (!g_headless && RuntimeConfigFile::DiscordPresenceEnabled()) {
+-            DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Mario Kart Wii");
++            DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "My Life as a King");
+         }
+         SystemBridge::Initialize();
+         TranslatedFunctionRegistry::Finalize();
 @@ -1402,7 +1489,8 @@ int RuntimeMain(int argc, char** argv) {
          auroraConfig.logCallback = &RuntimeAuroraLogCallback;
          auroraConfig.logLevel = LOG_DEBUG;
@@ -16354,7 +17585,7 @@ index 56bec9f..4600dde 100644
          const bool forceAspect = RuntimeConfigFile::ForceAspectEnabled();
          auroraConfig.windowWidth = configWidescreen ? 854 : 640;
          auroraConfig.windowHeight = 480;
-@@ -1413,13 +1501,13 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1413,14 +1501,16 @@ int RuntimeMain(int argc, char** argv) {
          auroraConfig.allowJoystickBackgroundEvents = !g_headless;
          auroraConfig.startHidden = g_headless;
          auroraConfig.disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
@@ -16373,9 +17604,12 @@ index 56bec9f..4600dde 100644
 +                                                RuntimeConfigFile::TextureReplacements(false);
 +        auroraConfig.allowTextureDumps = false;
          auroraConfig.vsync = RuntimeConfigFile::Vsync();
++        // MSAA is fixed for the whole run: the frame buffer and every pipeline are made with it.
++        auroraConfig.msaa = RuntimeConfigFile::Msaa();
          auroraConfig.desiredBackend = BACKEND_AUTO;
          const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
-@@ -1457,7 +1545,19 @@ int RuntimeMain(int argc, char** argv) {
+         ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
+@@ -1457,7 +1547,19 @@ int RuntimeMain(int argc, char** argv) {
              return "unknown";
          };
  
@@ -16396,7 +17630,15 @@ index 56bec9f..4600dde 100644
          for (const auto& entry : kGraphicsBackends) {
              if (backend == entry.configName) {
                  auroraConfig.desiredBackend = entry.backend;
-@@ -1490,6 +1590,7 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1470,6 +1572,7 @@ int RuntimeMain(int argc, char** argv) {
+         // aurora_initialize does.
+         Wiimote::ConfigureSdlHints(RuntimeConfigFile::WiiRemotesEnabled());
+ 
++        settings_overlay::ApplyHdrSettings();  // HDR output from the first frame (aurora hdr.cpp)
+         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
+         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
+             throw std::runtime_error(auroraInfo.initializationError != nullptr
+@@ -1490,6 +1593,7 @@ int RuntimeMain(int argc, char** argv) {
          UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
                                        auroraInfo.windowSize.native_fb_height);
          settings_overlay::InitializeRuntimeSettings();
@@ -16404,7 +17646,7 @@ index 56bec9f..4600dde 100644
          if (!g_headless) {
              SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
                                           RuntimeConfigFile::SteamInputAppId());
-@@ -1587,4 +1688,14 @@ int RuntimeMain(int argc, char** argv) {
+@@ -1587,4 +1691,14 @@ int RuntimeMain(int argc, char** argv) {
  int main(int argc, char** argv) {
      return RuntimeMain(argc, argv);
  }
@@ -16840,10 +18082,10 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..e8b6a0e 100644
+index 6c2083a..12022ff 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,13 @@
  #include "settings_overlay.h"
 +#include "lifeking_version.h"
 +
@@ -16851,11 +18093,13 @@ index 6c2083a..e8b6a0e 100644
 +#include "hle/input/touch_controls.h"
 +#include "hle/lifeking_camera.h"
 +#include "hle/lifeking_menu_mouse.h"
++#include "hle/lifeking_textlog.h"
++#include "hle/lifeking_discord.h"
 +#include "guest_abi/guest_region.h"
  #include "gx_worker.h"
  #include "audio_backend.h"
  #include "aurora_events.h"
-@@ -9,7 +16,10 @@
+@@ -9,7 +18,10 @@
  #include "game_graphics_options.h"
  #include "music_attenuation.h"
  #include "runtime_config.h"
@@ -16866,17 +18110,21 @@ index 6c2083a..e8b6a0e 100644
  #include "wiimote_host.h"
  
  #include <imgui.h>
-@@ -21,6 +31,9 @@
+@@ -19,8 +31,13 @@
+ #include <SDL3/SDL_mouse.h>
+ #include <SDL3/SDL_scancode.h>
  #include <SDL3/SDL_timer.h>
++#include <SDL3/SDL_video.h>
  
  #include <array>
 +#include <functional>
 +#include <mutex>
++#include <sstream>
 +#include <vector>
  #include <algorithm>
  #include <atomic>
  #include <cctype>
-@@ -29,6 +42,7 @@
+@@ -29,6 +46,7 @@
  #include <cmath>
  #include <cstdint>
  #include <cstdio>
@@ -16884,7 +18132,7 @@ index 6c2083a..e8b6a0e 100644
  #include <limits>
  #include <iostream>
  #include <string>
-@@ -44,11 +58,13 @@
+@@ -44,11 +62,13 @@
  #include <dolphin/pad.h>
  
  extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
@@ -16898,7 +18146,7 @@ index 6c2083a..e8b6a0e 100644
  
  // Defined in runtime/src/hle/audio/ax_mix.cpp. That header is private to the HLE
  // directory and is not on this target's include path.
-@@ -56,8 +72,12 @@ namespace AxDspHle {
+@@ -56,8 +76,12 @@ namespace AxDspHle {
  void SetMixWorkerEnabled(bool enabled);
  }
  
@@ -16911,7 +18159,350 @@ index 6c2083a..e8b6a0e 100644
  
  const char* GraphicsApiDisplayName() {
      switch (aurora_get_backend()) {
-@@ -78,8 +98,16 @@ bool g_topBarVisible = false;
+@@ -75,11 +99,359 @@ const char* GraphicsApiDisplayName() {
+ }
+ 
+ bool g_topBarVisible = false;
++
++// F10 menu scale ([overlay] ui_scale): 0 = Auto (the window height, 1080 lines = 100%), else percent.
++// The font is rebuilt at the scaled size (sharp) and the style is the base style scaled; this also
++// scales the FPS counter and the text log overlay. Applied between frames (ApplyOverlayUiScale).
++int g_overlayUiScalePercent = RuntimeConfigFile::OverlayUiScalePercent();
++float g_overlayUiScale = 1.0f;
++float g_overlayFontDensity = 0.0f;
++bool g_overlayStyleSaved = false;
++ImGuiStyle g_overlayBaseStyle;
++
++// KINGLIFE_F10_WINDOW: the look of the F10 window ([overlay] theme, opacity, background, accent,
++// text). A theme is three colors (background, accent, text) and every ImGui color comes from them
++// (ApplyOverlayThemeColors), so a player who picks three colors gets a whole theme. The colors of
++// the built-in themes are taken from the game: royal purple and crown gold, the parchment of its
++// letters, the castle's green fields, its blue sky, the grey stone of the walls.
++struct OverlayTheme {
++    const char* key;
++    const char* label;
++    uint32_t background;
++    uint32_t accent;
++    uint32_t text;
++};
++constexpr std::array<OverlayTheme, 6> kOverlayThemes{{
++    {"royal", "Royal (purple and gold)", 0x2A1622, 0xE0B44C, 0xF6EBD9},
++    {"parchment", "Parchment (light)", 0xEFE2C3, 0x9A3324, 0x3A2614},
++    {"forest", "Forest (green and gold)", 0x1B2A1C, 0xD9B85C, 0xEEF2E2},
++    {"sky", "Sky (blue and yellow)", 0x1B2E4A, 0xF2C94C, 0xEAF2FB},
++    {"stone", "Castle stone (grey)", 0x2A2826, 0xC2A878, 0xEDE8E0},
++    {"custom", "Custom colors", 0x2A1622, 0xE0B44C, 0xF6EBD9},
++}};
++constexpr size_t kCustomOverlayTheme = kOverlayThemes.size() - 1;
++constexpr const char* kOverlayColorKeys[3] = {"background", "accent", "text"};
++constexpr const char* kOverlayColorLabels[3] = {"Background", "Accent", "Text"};
++
++size_t OverlayThemeIndex(const std::string& key) {
++    for (size_t i = 0; i < kOverlayThemes.size(); ++i) {
++        if (key == kOverlayThemes[i].key) {
++            return i;
++        }
++    }
++    return 0;
++}
++
++void ColorToFloats(uint32_t rgb, float* out) {
++    out[0] = static_cast<float>((rgb >> 16) & 0xFF) / 255.0f;
++    out[1] = static_cast<float>((rgb >> 8) & 0xFF) / 255.0f;
++    out[2] = static_cast<float>(rgb & 0xFF) / 255.0f;
++}
++
++uint32_t FloatsToColor(const float* in) {
++    const auto channel = [](float value) {
++        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
++    };
++    return (channel(in[0]) << 16) | (channel(in[1]) << 8) | channel(in[2]);
++}
++
++size_t g_overlayTheme = OverlayThemeIndex(RuntimeConfigFile::OverlayTheme());
++int g_overlayOpacityPercent = RuntimeConfigFile::OverlayOpacityPercent();
++// The custom colors (background, accent, text), 0-1, as the color pickers edit them.
++float g_overlayCustomColors[3][3] = {};
++bool g_overlayCustomColorsLoaded = false;
++// Set when the theme changes; the colors are applied between frames (ApplyOverlayUiScale).
++bool g_overlayThemeDirty = false;
++
++void LoadOverlayCustomColors() {
++    if (g_overlayCustomColorsLoaded) {
++        return;
++    }
++    const OverlayTheme& fallback = kOverlayThemes[kCustomOverlayTheme];
++    const uint32_t defaults[3] = {fallback.background, fallback.accent, fallback.text};
++    for (int i = 0; i < 3; ++i) {
++        ColorToFloats(RuntimeConfigFile::OverlayColor(kOverlayColorKeys[i], defaults[i]), g_overlayCustomColors[i]);
++    }
++    g_overlayCustomColorsLoaded = true;
++}
++
++// Rounded corners and roomier spacing, at 100% (the F10 menu scale multiplies them).
++void ApplyOverlayShape(ImGuiStyle& style) {
++    style.WindowRounding = 10.0f;
++    style.ChildRounding = 6.0f;
++    style.FrameRounding = 5.0f;
++    style.PopupRounding = 6.0f;
++    style.ScrollbarRounding = 8.0f;
++    style.GrabRounding = 4.0f;
++    style.TabRounding = 5.0f;
++    style.WindowBorderSize = 1.0f;
++    style.PopupBorderSize = 1.0f;
++    style.FrameBorderSize = 0.0f;
++    style.WindowPadding = ImVec2(12.0f, 10.0f);
++    style.FramePadding = ImVec2(8.0f, 4.0f);
++    style.ItemSpacing = ImVec2(10.0f, 6.0f);
++    style.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
++    style.ScrollbarSize = 14.0f;
++    style.GrabMinSize = 12.0f;
++    style.SeparatorTextBorderSize = 2.0f;
++    style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
++}
++
++void ApplyOverlayThemeColors(ImGuiStyle& style) {
++    LoadOverlayCustomColors();
++    float colors[3][3];
++    if (g_overlayTheme == kCustomOverlayTheme) {
++        std::memcpy(colors, g_overlayCustomColors, sizeof(colors));
++    } else {
++        const OverlayTheme& theme = kOverlayThemes[g_overlayTheme];
++        ColorToFloats(theme.background, colors[0]);
++        ColorToFloats(theme.accent, colors[1]);
++        ColorToFloats(theme.text, colors[2]);
++    }
++    const ImVec4 bg(colors[0][0], colors[0][1], colors[0][2], 1.0f);
++    const ImVec4 accent(colors[1][0], colors[1][1], colors[1][2], 1.0f);
++    const ImVec4 text(colors[2][0], colors[2][1], colors[2][2], 1.0f);
++    const float opacity = std::clamp(static_cast<float>(g_overlayOpacityPercent) / 100.0f, 0.2f, 1.0f);
++    // On a light background (Parchment) the shades go darker, on a dark one lighter.
++    const float luma = 0.299f * bg.x + 0.587f * bg.y + 0.114f * bg.z;
++    const ImVec4 shade = luma > 0.5f ? ImVec4(0.0f, 0.0f, 0.0f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
++    const auto mix = [](const ImVec4& a, const ImVec4& b, float t, float alpha) {
++        return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, alpha);
++    };
++    const float solid = std::min(1.0f, opacity + 0.12f);
++    ImVec4* c = style.Colors;
++    c[ImGuiCol_Text] = text;
++    c[ImGuiCol_TextDisabled] = mix(text, bg, 0.40f, 1.0f);
++    c[ImGuiCol_WindowBg] = mix(bg, bg, 0.0f, opacity);
++    c[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
++    c[ImGuiCol_PopupBg] = mix(bg, shade, 0.04f, solid);
++    c[ImGuiCol_Border] = mix(accent, bg, 0.35f, 0.60f);
++    c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
++    c[ImGuiCol_FrameBg] = mix(bg, accent, 0.16f, 0.80f);
++    c[ImGuiCol_FrameBgHovered] = mix(bg, accent, 0.30f, 0.85f);
++    c[ImGuiCol_FrameBgActive] = mix(bg, accent, 0.42f, 0.90f);
++    c[ImGuiCol_TitleBg] = mix(bg, accent, 0.22f, solid);
++    c[ImGuiCol_TitleBgActive] = mix(bg, accent, 0.36f, solid);
++    c[ImGuiCol_TitleBgCollapsed] = mix(bg, accent, 0.22f, opacity);
++    c[ImGuiCol_MenuBarBg] = mix(bg, shade, 0.05f, opacity);
++    c[ImGuiCol_ScrollbarBg] = mix(bg, shade, 0.03f, 0.30f);
++    c[ImGuiCol_ScrollbarGrab] = mix(bg, accent, 0.45f, 0.85f);
++    c[ImGuiCol_ScrollbarGrabHovered] = mix(bg, accent, 0.65f, 0.95f);
++    c[ImGuiCol_ScrollbarGrabActive] = mix(bg, accent, 0.85f, 1.0f);
++    c[ImGuiCol_CheckMark] = accent;
++    c[ImGuiCol_SliderGrab] = mix(accent, bg, 0.15f, 1.0f);
++    c[ImGuiCol_SliderGrabActive] = mix(accent, shade, 0.25f, 1.0f);
++    c[ImGuiCol_Button] = mix(bg, accent, 0.28f, 0.85f);
++    c[ImGuiCol_ButtonHovered] = mix(bg, accent, 0.48f, 0.95f);
++    c[ImGuiCol_ButtonActive] = mix(bg, accent, 0.65f, 1.0f);
++    c[ImGuiCol_Header] = mix(bg, accent, 0.30f, 0.80f);
++    c[ImGuiCol_HeaderHovered] = mix(bg, accent, 0.45f, 0.90f);
++    c[ImGuiCol_HeaderActive] = mix(bg, accent, 0.60f, 1.0f);
++    c[ImGuiCol_Separator] = mix(accent, bg, 0.45f, 0.70f);
++    c[ImGuiCol_SeparatorHovered] = mix(accent, bg, 0.20f, 0.85f);
++    c[ImGuiCol_SeparatorActive] = accent;
++    c[ImGuiCol_ResizeGrip] = mix(accent, bg, 0.0f, 0.25f);
++    c[ImGuiCol_ResizeGripHovered] = mix(accent, bg, 0.0f, 0.60f);
++    c[ImGuiCol_ResizeGripActive] = mix(accent, bg, 0.0f, 0.90f);
++    c[ImGuiCol_Tab] = mix(bg, accent, 0.20f, 0.85f);
++    c[ImGuiCol_TabHovered] = mix(bg, accent, 0.48f, 0.95f);
++    c[ImGuiCol_TabSelected] = mix(bg, accent, 0.36f, 1.0f);
++    c[ImGuiCol_TabSelectedOverline] = accent;
++    c[ImGuiCol_TabDimmed] = mix(bg, accent, 0.12f, 0.85f);
++    c[ImGuiCol_TabDimmedSelected] = mix(bg, accent, 0.24f, 1.0f);
++    c[ImGuiCol_PlotLines] = accent;
++    c[ImGuiCol_PlotLinesHovered] = mix(accent, shade, 0.3f, 1.0f);
++    c[ImGuiCol_PlotHistogram] = accent;
++    c[ImGuiCol_PlotHistogramHovered] = mix(accent, shade, 0.3f, 1.0f);
++    c[ImGuiCol_TableHeaderBg] = mix(bg, accent, 0.20f, 0.85f);
++    c[ImGuiCol_TableBorderStrong] = mix(accent, bg, 0.35f, 0.60f);
++    c[ImGuiCol_TableBorderLight] = mix(accent, bg, 0.65f, 0.40f);
++    c[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
++    c[ImGuiCol_TableRowBgAlt] = mix(bg, shade, 0.05f, 0.30f);
++    c[ImGuiCol_TextSelectedBg] = mix(accent, bg, 0.0f, 0.35f);
++    c[ImGuiCol_DragDropTarget] = accent;
++    c[ImGuiCol_NavCursor] = accent;
++    c[ImGuiCol_NavWindowingHighlight] = mix(accent, bg, 0.0f, 0.70f);
++    // No dimming behind modal windows (Exit, Rebind) or the window switcher: the game shows as it is.
++    c[ImGuiCol_NavWindowingDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
++    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
++}
++
++// A size in pixels at 100%, at the F10 menu scale.
++float Px(float value) { return value * g_overlayUiScale; }
++
++float AutoOverlayUiScale() {
++    const float height = ImGui::GetIO().DisplaySize.y;
++    if (!(height > 0.0f)) {
++        return 1.0f;
++    }
++    // Steps of 10% so that resizing the window does not rebuild the font at every pixel; never
++    // below 100% (ImGui's 13 px font is the smallest that reads well).
++    const float scale = std::round(height / 1080.0f * 10.0f) / 10.0f;
++    return std::clamp(scale, 1.0f, 3.0f);
++}
++
++float WantedOverlayUiScale() {
++    return g_overlayUiScalePercent == 0 ? AutoOverlayUiScale()
++                                        : static_cast<float>(g_overlayUiScalePercent) / 100.0f;
++}
++
++// Outside a frame only (the font atlas is locked between NewFrame and Render). aurora rebuilds the
++// font texture at its next new_frame when the atlas is not built (lib/imgui.cpp).
++void ApplyOverlayUiScale() {
++    if (ImGui::GetCurrentContext() == nullptr) {
++        return;
++    }
++    ImGuiIO& io = ImGui::GetIO();
++    if (io.Fonts->Locked) {
++        return;
++    }
++    if (g_overlayThemeDirty && g_overlayStyleSaved) {
++        ApplyOverlayThemeColors(ImGui::GetStyle());
++        g_overlayThemeDirty = false;
++    }
++    const float scale = WantedOverlayUiScale();
++    const float density = std::max(1.0f, io.DisplayFramebufferScale.y);
++    if (g_overlayStyleSaved && std::fabs(scale - g_overlayUiScale) < 0.001f &&
++        std::fabs(density - g_overlayFontDensity) < 0.001f) {
++        return;
++    }
++    if (!g_overlayStyleSaved) {
++        g_overlayBaseStyle = ImGui::GetStyle();
++        g_overlayStyleSaved = true;
++    }
++    ImGuiStyle style = g_overlayBaseStyle;
++    ApplyOverlayShape(style);
++    style.ScaleAllSizes(scale);
++    ApplyOverlayThemeColors(style);
++    g_overlayThemeDirty = false;
++    ImGui::GetStyle() = style;
++    if (aurora_get_backend() == BACKEND_NULL) {
++        // The SDL renderer fallback does not rebuild its font texture: scale the 13 px font.
++        io.FontGlobalScale = scale;
++    } else {
++        io.Fonts->Clear();
++        ImFontConfig config;
++        config.SizePixels = std::round(13.0f * scale);
++        config.OversampleH = 1;
++        config.OversampleV = 1;
++        config.PixelSnapH = true;
++        config.RasterizerDensity = density;
++        io.Fonts->AddFontDefault(&config);
++        io.FontGlobalScale = 1.0f;
++    }
++    g_overlayUiScale = scale;
++    g_overlayFontDensity = density;
++}
++
++std::string OverlayUiScaleLabel(int percent) {
++    if (percent == 0) {
++        return "Auto (" + std::to_string(static_cast<int>(std::lround(AutoOverlayUiScale() * 100.0f))) + "%)";
++    }
++    return std::to_string(percent) + "%";
++}
++
++// F10 > Interface: the size of the F10 window and its look (theme, colors, transparency).
++void DrawOverlayLookSettings() {
++    const std::string preview = OverlayUiScaleLabel(g_overlayUiScalePercent);
++    if (ImGui::BeginCombo("Size", preview.c_str())) {
++        auto choose = [](int percent) {
++            if (percent != g_overlayUiScalePercent) {
++                g_overlayUiScalePercent = percent;
++                RuntimeConfigFile::SetOverlayUiScalePercent(percent);
++            }
++        };
++        if (ImGui::Selectable(OverlayUiScaleLabel(0).c_str(), g_overlayUiScalePercent == 0)) {
++            choose(0);
++        }
++        for (int percent = RuntimeConfigFile::kMinOverlayUiScalePercent;
++             percent <= RuntimeConfigFile::kMaxOverlayUiScalePercent; percent += 10) {
++            const bool selected = g_overlayUiScalePercent == percent;
++            if (ImGui::Selectable(OverlayUiScaleLabel(percent).c_str(), selected)) {
++                choose(percent);
++            }
++            if (selected) {
++                ImGui::SetItemDefaultFocus();
++            }
++        }
++        ImGui::EndCombo();
++    }
++    ImGui::TextDisabled("Auto: 100%% at 1080p, 200%% at 4K. Also sizes the FPS counter and the text log.");
++
++    if (ImGui::BeginCombo("Theme", kOverlayThemes[g_overlayTheme].label)) {
++        for (size_t i = 0; i < kOverlayThemes.size(); ++i) {
++            const bool selected = i == g_overlayTheme;
++            if (ImGui::Selectable(kOverlayThemes[i].label, selected) && !selected) {
++                if (i == kCustomOverlayTheme && g_overlayTheme != kCustomOverlayTheme &&
++                    !RuntimeConfigFile::Get().overlayBackground) {
++                    // The first time: start from the theme in use.
++                    ColorToFloats(kOverlayThemes[g_overlayTheme].background, g_overlayCustomColors[0]);
++                    ColorToFloats(kOverlayThemes[g_overlayTheme].accent, g_overlayCustomColors[1]);
++                    ColorToFloats(kOverlayThemes[g_overlayTheme].text, g_overlayCustomColors[2]);
++                    for (int c = 0; c < 3; ++c) {
++                        RuntimeConfigFile::SetOverlayColor(kOverlayColorKeys[c], FloatsToColor(g_overlayCustomColors[c]));
++                    }
++                }
++                g_overlayTheme = i;
++                g_overlayThemeDirty = true;
++                RuntimeConfigFile::SetOverlayTheme(kOverlayThemes[i].key);
++            }
++            if (selected) {
++                ImGui::SetItemDefaultFocus();
++            }
++        }
++        ImGui::EndCombo();
++    }
++    LoadOverlayCustomColors();
++    if (g_overlayTheme != kCustomOverlayTheme) {
++        if (ImGui::SmallButton("Edit these colors")) {
++            const OverlayTheme& theme = kOverlayThemes[g_overlayTheme];
++            ColorToFloats(theme.background, g_overlayCustomColors[0]);
++            ColorToFloats(theme.accent, g_overlayCustomColors[1]);
++            ColorToFloats(theme.text, g_overlayCustomColors[2]);
++            for (int c = 0; c < 3; ++c) {
++                RuntimeConfigFile::SetOverlayColor(kOverlayColorKeys[c], FloatsToColor(g_overlayCustomColors[c]));
++            }
++            g_overlayTheme = kCustomOverlayTheme;
++            g_overlayThemeDirty = true;
++            RuntimeConfigFile::SetOverlayTheme(kOverlayThemes[kCustomOverlayTheme].key);
++        }
++        ImGui::SameLine();
++        ImGui::TextDisabled("Copies this theme to Custom colors.");
++    } else {
++        for (int c = 0; c < 3; ++c) {
++            if (ImGui::ColorEdit3(kOverlayColorLabels[c], g_overlayCustomColors[c],
++                                  ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoAlpha)) {
++                g_overlayThemeDirty = true;
++            }
++            if (ImGui::IsItemDeactivatedAfterEdit()) {
++                RuntimeConfigFile::SetOverlayColor(kOverlayColorKeys[c], FloatsToColor(g_overlayCustomColors[c]));
++            }
++        }
++        ImGui::TextDisabled("Click a color square to open the color picker.");
++    }
++    if (ImGui::SliderInt("Opacity", &g_overlayOpacityPercent, RuntimeConfigFile::kMinOverlayOpacityPercent,
++                         RuntimeConfigFile::kMaxOverlayOpacityPercent, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        g_overlayThemeDirty = true;
++    }
++    if (ImGui::IsItemDeactivatedAfterEdit()) {
++        RuntimeConfigFile::SetOverlayOpacityPercent(g_overlayOpacityPercent);
++    }
++    ImGui::TextDisabled("Lower values let you see more of the game behind this window.");
++}
  bool g_exitPromptOpen = false;
  bool g_restartPromptOpen = false;
  bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
@@ -16928,7 +18519,7 @@ index 6c2083a..e8b6a0e 100644
  int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
  int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
  int g_soundEffectsVolumePercent =
-@@ -92,10 +120,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+@@ -92,10 +464,12 @@ bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
  bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
  int g_frameInterpolationMode = [] {
      switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
@@ -16943,7 +18534,7 @@ index 6c2083a..e8b6a0e 100644
      default:
          return 0;
      }
-@@ -114,8 +144,42 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +488,439 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -16967,6 +18558,403 @@ index 6c2083a..e8b6a0e 100644
 +    static_cast<int>(std::lround(RuntimeConfigFile::NormalMapCharacterStrength(100.0f))),
 +};
 +
++// HDR output (aurora lib/webgpu/hdr.cpp), [video] hdr*. Mode index: 0 off, 1 on, 2 auto.
++int g_hdrMode = [] {
++    const std::string mode = RuntimeConfigFile::HdrMode();
++    return mode == "on" ? 1 : mode == "auto" ? 2 : 0;
++}();
++int g_hdrFormat = RuntimeConfigFile::HdrFormat() == "scrgb" ? 1 : 0;
++int g_hdrPeakNits = static_cast<int>(std::lround(RuntimeConfigFile::HdrPeakNits()));
++int g_hdrPaperWhiteNits = static_cast<int>(std::lround(RuntimeConfigFile::HdrPaperWhiteNits()));
++float g_hdrGamma = RuntimeConfigFile::HdrGamma();
++int g_hdrContrast = static_cast<int>(std::lround(RuntimeConfigFile::HdrContrast()));
++int g_hdrSaturation = static_cast<int>(std::lround(RuntimeConfigFile::HdrSaturation()));
++int g_hdrHighlights = static_cast<int>(std::lround(RuntimeConfigFile::HdrHighlights()));
++
++void ApplyHdr() {
++    const AuroraHdrSettings settings{
++        .mode = g_hdrMode == 1 ? AURORA_HDR_MODE_ON : g_hdrMode == 2 ? AURORA_HDR_MODE_AUTO : AURORA_HDR_MODE_OFF,
++        .format = g_hdrFormat == 1 ? AURORA_HDR_FORMAT_SCRGB : AURORA_HDR_FORMAT_HDR10,
++        .peakNits = static_cast<float>(g_hdrPeakNits),
++        .paperWhiteNits = static_cast<float>(g_hdrPaperWhiteNits),
++        .gamma = g_hdrGamma,
++        .contrast = static_cast<float>(g_hdrContrast) / 100.0f,
++        .saturation = static_cast<float>(g_hdrSaturation) / 100.0f,
++        .highlights = static_cast<float>(g_hdrHighlights) / 100.0f,
++    };
++    aurora_set_hdr(&settings);
++}
++
++void DrawHdrSettings() {
++    static constexpr const char* kModes[] = {"Off (SDR)", "On", "Auto (when Windows HDR is on)"};
++    static constexpr const char* kModeKeys[] = {"off", "on", "auto"};
++    if (ImGui::Combo("HDR output", &g_hdrMode, kModes, static_cast<int>(std::size(kModes)))) {
++        ApplyHdr();
++        RuntimeConfigFile::SetHdrMode(kModeKeys[g_hdrMode]);
++    }
++    const AuroraHdrDisplayInfo display = aurora_get_hdr_display_info();
++    switch (aurora_get_hdr_status()) {
++    case AURORA_HDR_STATUS_ACTIVE:
++        ImGui::TextDisabled("Active: %s.", g_hdrFormat == 1 ? "scRGB (16-bit float)" : "HDR10 (PQ, Rec.2020)");
++        break;
++    case AURORA_HDR_STATUS_WAITING_DISPLAY:
++        ImGui::TextDisabled("Waiting: Windows HDR is off for this display. The picture stays SDR.");
++        break;
++    case AURORA_HDR_STATUS_UNSUPPORTED:
++#if defined(_WIN32)
++        if (aurora_get_backend() != BACKEND_D3D12) {
++            // Dawn's Vulkan backend cannot share a texture with the HDR swapchain on Windows.
++            ImGui::TextDisabled("HDR works with Direct3D 12 only. The game now uses %s.", GraphicsApiDisplayName());
++            if (RuntimeConfigFile::GraphicsApi("auto") == "d3d12") {
++                ImGui::TextDisabled("Direct3D 12 is saved. Restart the game to get HDR.");
++            } else if (ImGui::Button("Use Direct3D 12 for HDR (next launch)")) {
++                RuntimeConfigFile::SetGraphicsApi("d3d12");
++            }
++            break;
++        }
++#endif
++        ImGui::TextDisabled("HDR is not available with this graphics driver or system.");
++        break;
++    case AURORA_HDR_STATUS_ERROR:
++        ImGui::TextDisabled("HDR could not start; the picture stays SDR (see the log). Change a setting to try again.");
++        break;
++    case AURORA_HDR_STATUS_OFF:
++    default:
++        break;
++    }
++    if (display.known) {
++        ImGui::TextDisabled("Display: Windows HDR %s, peak %.0f nits, full frame %.0f nits.",
++                            display.hdrEnabled ? "on" : "off", display.maxNits, display.maxFullFrameNits);
++    }
++    ImGui::BeginDisabled(g_hdrMode == 0);
++    static constexpr const char* kFormats[] = {"HDR10 (PQ, 10-bit)", "scRGB (16-bit float)"};
++    static constexpr const char* kFormatKeys[] = {"hdr10", "scrgb"};
++    if (ImGui::Combo("HDR format", &g_hdrFormat, kFormats, static_cast<int>(std::size(kFormats)))) {
++        ApplyHdr();
++        RuntimeConfigFile::SetHdrFormat(kFormatKeys[g_hdrFormat]);
++    }
++    const auto saveOnRelease = [](std::string_view key, std::optional<float> RuntimeUserConfig::*member,
++                                  float value) {
++        if (ImGui::IsItemDeactivatedAfterEdit()) {
++            RuntimeConfigFile::SetHdrNumber(key, member, value);
++        }
++    };
++    char peakLabel[64];
++    if (g_hdrPeakNits < 100) {
++        std::snprintf(peakLabel, sizeof(peakLabel), "Auto (%.0f nits)",
++                      display.known && display.maxNits >= 100.0f ? display.maxNits : 1000.0f);
++    } else {
++        std::snprintf(peakLabel, sizeof(peakLabel), "%d nits", g_hdrPeakNits);
++    }
++    if (ImGui::SliderInt("Peak brightness", &g_hdrPeakNits, 0, 4000, peakLabel, ImGuiSliderFlags_AlwaysClamp)) {
++        g_hdrPeakNits = g_hdrPeakNits < 100 ? 0 : (g_hdrPeakNits + 25) / 50 * 50;
++        ApplyHdr();
++    }
++    saveOnRelease("hdr_peak_nits", &RuntimeUserConfig::hdrPeakNits, static_cast<float>(g_hdrPeakNits));
++    if (ImGui::SliderInt("Paper white", &g_hdrPaperWhiteNits, 80, 500, "%d nits", ImGuiSliderFlags_AlwaysClamp)) {
++        g_hdrPaperWhiteNits = (g_hdrPaperWhiteNits + 5) / 10 * 10;
++        ApplyHdr();
++    }
++    saveOnRelease("hdr_paper_white_nits", &RuntimeUserConfig::hdrPaperWhiteNits,
++                  static_cast<float>(g_hdrPaperWhiteNits));
++    if (ImGui::SliderInt("Highlight expansion", &g_hdrHighlights, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyHdr();
++    }
++    saveOnRelease("hdr_highlights", &RuntimeUserConfig::hdrHighlights,
++                  static_cast<float>(g_hdrHighlights));
++    if (ImGui::SmallButton("Reset HDR")) {
++        g_hdrPeakNits = 0;
++        g_hdrPaperWhiteNits = 200;
++        g_hdrHighlights = 30;
++        ApplyHdr();
++        RuntimeConfigFile::SetHdrNumber("hdr_peak_nits", &RuntimeUserConfig::hdrPeakNits, 0.0f);
++        RuntimeConfigFile::SetHdrNumber("hdr_paper_white_nits", &RuntimeUserConfig::hdrPaperWhiteNits, 200.0f);
++        RuntimeConfigFile::SetHdrNumber("hdr_highlights", &RuntimeUserConfig::hdrHighlights, 30.0f);
++    }
++    ImGui::EndDisabled();
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(420.0f));
++    ImGui::TextDisabled("Paper white is the brightness of normal white (menus, text). Highlight expansion lets the "
++                        "brightest parts of the picture rise toward the peak.");
++    ImGui::PopTextWrapPos();
++}
++
++// Picture settings for SDR and HDR, with every graphics API ([video] picture_gamma, picture_contrast,
++// picture_saturation). At 2.2 / 100% / 100% the SDR picture is not changed at all (no extra pass).
++void DrawPictureSettings() {
++    const auto saveOnRelease = [](std::string_view key, std::optional<float> RuntimeUserConfig::*member,
++                                  float value) {
++        if (ImGui::IsItemDeactivatedAfterEdit()) {
++            RuntimeConfigFile::SetHdrNumber(key, member, value);
++        }
++    };
++    if (ImGui::SliderFloat("Gamma", &g_hdrGamma, 1.8f, 2.6f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
++        g_hdrGamma = std::round(g_hdrGamma * 20.0f) / 20.0f;
++        ApplyHdr();
++    }
++    saveOnRelease("picture_gamma", &RuntimeUserConfig::hdrGamma, g_hdrGamma);
++    if (ImGui::SliderInt("Contrast", &g_hdrContrast, 50, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyHdr();
++    }
++    saveOnRelease("picture_contrast", &RuntimeUserConfig::hdrContrast, static_cast<float>(g_hdrContrast));
++    if (ImGui::SliderInt("Saturation", &g_hdrSaturation, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyHdr();
++    }
++    saveOnRelease("picture_saturation", &RuntimeUserConfig::hdrSaturation, static_cast<float>(g_hdrSaturation));
++    if (ImGui::SmallButton("Reset picture")) {
++        g_hdrGamma = 2.2f;
++        g_hdrContrast = 100;
++        g_hdrSaturation = 100;
++        ApplyHdr();
++        RuntimeConfigFile::SetHdrNumber("picture_gamma", &RuntimeUserConfig::hdrGamma, 2.2f);
++        RuntimeConfigFile::SetHdrNumber("picture_contrast", &RuntimeUserConfig::hdrContrast, 100.0f);
++        RuntimeConfigFile::SetHdrNumber("picture_saturation", &RuntimeUserConfig::hdrSaturation, 100.0f);
++    }
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(420.0f));
++    ImGui::TextDisabled("For SDR and HDR, with every graphics API. Gamma: higher is darker in the shadows "
++                        "(2.2 = the game's own picture). The F10 window itself does not change.");
++    ImGui::PopTextWrapPos();
++}
++
++// Cel shading post-process (aurora lib/webgpu/cel.cpp), [video] cel_*. Off by default.
++bool g_celShading = RuntimeConfigFile::CelShading();
++bool g_celKeepUi = RuntimeConfigFile::CelKeepUi();
++bool g_cel2dScreens = RuntimeConfigFile::Cel2dScreens();
++int g_celBands = static_cast<int>(std::lround(RuntimeConfigFile::CelBands()));
++int g_celBandSoftness = static_cast<int>(std::lround(RuntimeConfigFile::CelBandSoftness()));
++int g_celOutlineStrength = static_cast<int>(std::lround(RuntimeConfigFile::CelOutlineStrength()));
++float g_celOutlineThickness = RuntimeConfigFile::CelOutlineThickness();
++float g_celOutlineColor[3] = {
++    static_cast<float>((RuntimeConfigFile::CelOutlineColor() >> 16) & 0xFF) / 255.0f,
++    static_cast<float>((RuntimeConfigFile::CelOutlineColor() >> 8) & 0xFF) / 255.0f,
++    static_cast<float>(RuntimeConfigFile::CelOutlineColor() & 0xFF) / 255.0f,
++};
++
++// Storybook look in percent: line detail, hatching, paper, warmth, watercolour, vignette, texture detail.
++constexpr int kCelStyleCount = 7;
++int g_celStyle[kCelStyleCount] = {
++    static_cast<int>(std::lround(RuntimeConfigFile::CelLineDetail())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelHatching())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelPaper())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelWarmth())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelWatercolour())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelVignette())),
++    static_cast<int>(std::lround(RuntimeConfigFile::CelTextureDetail())),
++};
++// Pencil animation, drawings a second: 0 (fixed), 4, 8 or 12.
++int g_celAnimation = static_cast<int>(std::lround(RuntimeConfigFile::CelAnimation()));
++constexpr const char* kCelStyleKeys[kCelStyleCount] = {
++    "cel_line_detail", "cel_hatching", "cel_paper", "cel_warmth", "cel_watercolour", "cel_vignette",
++    "cel_texture_detail"};
++constexpr std::optional<float> RuntimeUserConfig::*kCelStyleMembers[kCelStyleCount] = {
++    &RuntimeUserConfig::celLineDetail, &RuntimeUserConfig::celHatching, &RuntimeUserConfig::celPaper,
++    &RuntimeUserConfig::celWarmth, &RuntimeUserConfig::celWatercolour, &RuntimeUserConfig::celVignette,
++    &RuntimeUserConfig::celTextureDetail,
++};
++
++void ApplyCel() {
++    const AuroraCelSettings settings{
++        .enabled = g_celShading,
++        .bands = g_celBands,
++        .bandSoftness = static_cast<float>(g_celBandSoftness) / 100.0f,
++        .outlineStrength = static_cast<float>(g_celOutlineStrength) / 100.0f,
++        .outlineThickness = g_celOutlineThickness,
++        .outlineColor = {g_celOutlineColor[0], g_celOutlineColor[1], g_celOutlineColor[2]},
++        .keepUi = g_celKeepUi,
++        .lineDetail = static_cast<float>(g_celStyle[0]) / 100.0f,
++        .hatching = static_cast<float>(g_celStyle[1]) / 100.0f,
++        .paper = static_cast<float>(g_celStyle[2]) / 100.0f,
++        .warmth = static_cast<float>(g_celStyle[3]) / 100.0f,
++        .watercolour = static_cast<float>(g_celStyle[4]) / 100.0f,
++        .vignette = static_cast<float>(g_celStyle[5]) / 100.0f,
++        .textureDetail = static_cast<float>(g_celStyle[6]) / 100.0f,
++        .animation = static_cast<float>(g_celAnimation),
++        .filter2dScreens = g_cel2dScreens,
++    };
++    aurora_set_cel_shading(&settings);
++}
++
++// Anti-aliasing and ambient occlusion (aurora lib/webgpu/aa.cpp). MSAA is read once at start
++// (main.cpp, AuroraConfig.msaa); SMAA and SSAO change at once.
++const uint32_t g_msaaAtLaunch = RuntimeConfigFile::Msaa();
++bool g_smaa = RuntimeConfigFile::Smaa();
++bool g_ssao = RuntimeConfigFile::Ssao();
++int g_ssaoStrength = static_cast<int>(std::lround(RuntimeConfigFile::SsaoStrength()));
++float g_ssaoSize = RuntimeConfigFile::SsaoSize();
++int g_ssaoSoftness = static_cast<int>(std::lround(RuntimeConfigFile::SsaoSoftness()));
++
++void ApplyAa() {
++    const AuroraAaSettings settings{
++        .smaa = g_smaa,
++        .ssao = g_ssao,
++        .ssaoStrength = static_cast<float>(g_ssaoStrength) / 100.0f,
++        .ssaoRadius = g_ssaoSize * RuntimeConfigFile::kSsaoWorldUnitsPerSize,
++        .ssaoSoftness = static_cast<float>(g_ssaoSoftness) / 100.0f,
++    };
++    aurora_set_aa_settings(&settings);
++}
++
++void DrawAntiAliasingSettings() {
++    static constexpr std::array<std::pair<const char*, uint32_t>, 2> kMsaa{{{"Off", 1u}, {"4x", 4u}}};
++    const uint32_t saved = RuntimeConfigFile::Msaa();
++    const char* savedLabel = saved == 4 ? kMsaa[1].first : kMsaa[0].first;
++    if (ImGui::BeginCombo("MSAA (next launch)", savedLabel)) {
++        for (const auto& [label, samples] : kMsaa) {
++            const bool selected = samples == saved;
++            if (ImGui::Selectable(label, selected) && !selected) {
++                RuntimeConfigFile::SetMsaa(samples);
++            }
++        }
++        ImGui::EndCombo();
++    }
++    if (RuntimeConfigFile::Msaa() != g_msaaAtLaunch) {
++        ImGui::TextDisabled("Saved. Restart the game to apply it.");
++    }
++    ImGui::TextDisabled("Smooths the edges of 3D models. It costs more GPU time at high resolution scales.");
++}
++
++void DrawAmbientOcclusionSettings() {
++    if (ImGui::Checkbox("Ambient occlusion (SSAO)", &g_ssao)) {
++        ApplyAa();
++        RuntimeConfigFile::SetSsao(g_ssao);
++    }
++    ImGui::BeginDisabled(!g_ssao);
++    if (ImGui::SliderInt("Strength##ssao", &g_ssaoStrength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyAa();
++    }
++    if (ImGui::IsItemDeactivatedAfterEdit()) {
++        RuntimeConfigFile::SetHdrNumber("ssao_strength", &RuntimeUserConfig::ssaoStrength,
++                                        static_cast<float>(g_ssaoStrength));
++    }
++    if (ImGui::SliderFloat("Radius##ssao", &g_ssaoSize, 0.5f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyAa();
++    }
++    if (ImGui::IsItemDeactivatedAfterEdit()) {
++        RuntimeConfigFile::SetHdrNumber("ssao_size", &RuntimeUserConfig::ssaoSize, g_ssaoSize);
++    }
++    if (ImGui::SliderInt("Softness##ssao", &g_ssaoSoftness, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyAa();
++    }
++    if (ImGui::IsItemDeactivatedAfterEdit()) {
++        RuntimeConfigFile::SetHdrNumber("ssao_softness", &RuntimeUserConfig::ssaoSoftness,
++                                        static_cast<float>(g_ssaoSoftness));
++    }
++    ImGui::EndDisabled();
++    ImGui::TextDisabled("Darkens creases and the places where objects touch. Menus and text stay as they are.");
++}
++
++void SaveCelOutlineColor() {
++    char text[8];
++    std::snprintf(text, sizeof(text), "#%02X%02X%02X",
++                  static_cast<int>(std::lround(std::clamp(g_celOutlineColor[0], 0.0f, 1.0f) * 255.0f)),
++                  static_cast<int>(std::lround(std::clamp(g_celOutlineColor[1], 0.0f, 1.0f) * 255.0f)),
++                  static_cast<int>(std::lround(std::clamp(g_celOutlineColor[2], 0.0f, 1.0f) * 255.0f)));
++    RuntimeConfigFile::SetCelOutlineColor(text);
++}
++
++void DrawCelSettings() {
++    const auto saveOnRelease = [](std::string_view key, std::optional<float> RuntimeUserConfig::*member,
++                                  float value) {
++        if (ImGui::IsItemDeactivatedAfterEdit()) {
++            RuntimeConfigFile::SetHdrNumber(key, member, value);
++        }
++    };
++    if (ImGui::Checkbox("Cel shading (F8)", &g_celShading)) {
++        ApplyCel();
++        RuntimeConfigFile::SetCelShading(g_celShading);
++    }
++    ImGui::BeginDisabled(!g_celShading);
++    if (ImGui::Checkbox("Keep the UI as it is", &g_celKeepUi)) {
++        ApplyCel();
++        RuntimeConfigFile::SetCelKeepUi(g_celKeepUi);
++    }
++    ImGui::BeginDisabled(!g_celKeepUi);
++    if (ImGui::Checkbox("Filter screens with no 3D (title screen)", &g_cel2dScreens)) {
++        ApplyCel();
++        RuntimeConfigFile::SetCel2dScreens(g_cel2dScreens);
++    }
++    ImGui::EndDisabled();
++    if (ImGui::SliderInt("Bands", &g_celBands, 2, 8, "%d", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyCel();
++    }
++    saveOnRelease("cel_bands", &RuntimeUserConfig::celBands, static_cast<float>(g_celBands));
++    if (ImGui::SliderInt("Band softness", &g_celBandSoftness, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyCel();
++    }
++    saveOnRelease("cel_band_softness", &RuntimeUserConfig::celBandSoftness, static_cast<float>(g_celBandSoftness));
++    if (ImGui::SliderInt("Outline strength", &g_celOutlineStrength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++        ApplyCel();
++    }
++    saveOnRelease("cel_outline_strength", &RuntimeUserConfig::celOutlineStrength,
++                  static_cast<float>(g_celOutlineStrength));
++    if (ImGui::SliderFloat("Outline thickness", &g_celOutlineThickness, 0.5f, 4.0f, "%.1f px",
++                           ImGuiSliderFlags_AlwaysClamp)) {
++        g_celOutlineThickness = std::round(g_celOutlineThickness * 10.0f) / 10.0f;
++        ApplyCel();
++    }
++    saveOnRelease("cel_outline_thickness", &RuntimeUserConfig::celOutlineThickness, g_celOutlineThickness);
++    if (ImGui::ColorEdit3("Outline colour", g_celOutlineColor, ImGuiColorEditFlags_NoInputs)) {
++        ApplyCel();
++    }
++    if (ImGui::IsItemDeactivatedAfterEdit()) {
++        SaveCelOutlineColor();
++    }
++    ImGui::TextDisabled("Storybook look (pencil and watercolour):");
++    static constexpr const char* kCelStyleLabels[kCelStyleCount] = {
++        "Line detail", "Pencil hatching", "Paper",          "Warm colours",
++        "Watercolour", "Dark edge",       "Texture detail"};
++    for (int i = 0; i < kCelStyleCount; ++i) {
++        if (ImGui::SliderInt(kCelStyleLabels[i], &g_celStyle[i], 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
++            ApplyCel();
++        }
++        saveOnRelease(kCelStyleKeys[i], kCelStyleMembers[i], static_cast<float>(g_celStyle[i]));
++    }
++    static constexpr const char* kCelAnimationLabels[] = {"Fixed", "4 a second", "8 a second", "12 a second"};
++    int animationIndex = std::clamp((g_celAnimation + 2) / 4, 0, 3);
++    if (ImGui::Combo("Pencil animation", &animationIndex, kCelAnimationLabels, 4)) {
++        g_celAnimation = animationIndex * 4;
++        ApplyCel();
++        RuntimeConfigFile::SetHdrNumber("cel_animation", &RuntimeUserConfig::celAnimation,
++                                        static_cast<float>(g_celAnimation));
++    }
++    ImGui::EndDisabled();
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(420.0f));
++    ImGui::TextDisabled("Flat bands of light and dark outlines on the 3D scene, with every graphics API, in SDR "
++                        "and HDR. Keep the UI: menus, text boxes and screens drawn in 2D only do not change.");
++    ImGui::PopTextWrapPos();
++}
++
++// F10 "Cel shading": the settings in a window that floats over the game, with a see-through
++// background, so the picture stays visible while the sliders move. It shows while F10 is open.
++bool g_celWindowOpen = false;
++int g_celWindowOpacity = 35;  // percent, background of the window
++
++void DrawCelWindow() {
++    if (!g_celWindowOpen) {
++        return;
++    }
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x - Px(20.0f),
++                                   viewport->Pos.y + ImGui::GetFrameHeight() + Px(70.0f)),
++                            ImGuiCond_FirstUseEver, ImVec2(1.0f, 0.0f));
++    ImGui::SetNextWindowSize(ImVec2(Px(430.0f), 0.0f), ImGuiCond_FirstUseEver);
++    ImGui::SetNextWindowSizeConstraints(ImVec2(Px(300.0f), 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.85f));
++    ImGui::SetNextWindowBgAlpha(static_cast<float>(g_celWindowOpacity) / 100.0f);
++    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1.0f);
++    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.29f, 0.48f, 0.45f));
++    ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.04f, 0.04f, 0.04f, 0.55f));
++    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.16f, 0.29f, 0.48f, 0.65f));
++    if (ImGui::Begin("Cel shading###CelShadingWindow", &g_celWindowOpen,
++                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
++        ImGui::SetNextItemWidth(Px(140.0f));
++        ImGui::SliderInt("Window opacity", &g_celWindowOpacity, 0, 100, "%d%%");
++        ImGui::Separator();
++        DrawCelSettings();
++    }
++    ImGui::End();
++    ImGui::PopStyleColor(3);
++    ImGui::PopStyleVar();
++}
++
 +void ApplyNormalMaps() {
 +    const float strength[4] = {static_cast<float>(g_normalMapStrength[0]), static_cast<float>(g_normalMapStrength[1]),
 +                               static_cast<float>(g_normalMapStrength[2]), static_cast<float>(g_normalMapStrength[3])};
@@ -16987,7 +18975,7 @@ index 6c2083a..e8b6a0e 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +241,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +982,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -17005,7 +18993,25 @@ index 6c2083a..e8b6a0e 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -435,7 +501,19 @@ const char* KeyBindingName(int scancode) {
+@@ -367,7 +1174,7 @@ void DrawWiiRemoteSetup() {
+         ImGui::SetTooltip("While no Wii Remote is connected, keep searching for one in pairing mode.\n"
+                           "Searching can briefly disturb Bluetooth headphones.");
+     }
+-    ImGui::SetNextItemWidth(160.0f);
++    ImGui::SetNextItemWidth(Px(160.0f));
+     int sensorBar = g_wiiSensorBarAbove ? 1 : 0;
+     if (ImGui::Combo("Sensor bar", &sensorBar, "Below TV\0Above TV\0")) {
+         g_wiiSensorBarAbove = sensorBar == 1;
+@@ -376,7 +1183,7 @@ void DrawWiiRemoteSetup() {
+     if (ImGui::IsItemHovered()) {
+         ImGui::SetTooltip("Takes effect the next time the game starts.");
+     }
+-    ImGui::SetNextItemWidth(160.0f);
++    ImGui::SetNextItemWidth(Px(160.0f));
+     if (ImGui::SliderInt("Pointer sensitivity", &g_wiiIrSensitivity, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+         RuntimeConfigFile::SetWiiIrSensitivity(g_wiiIrSensitivity);
+     }
+@@ -435,7 +1242,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -17026,7 +19032,7 @@ index 6c2083a..e8b6a0e 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +545,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +1286,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -17035,7 +19041,7 @@ index 6c2083a..e8b6a0e 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +558,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +1299,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -17054,7 +19060,7 @@ index 6c2083a..e8b6a0e 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +616,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +1357,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -17066,7 +19072,7 @@ index 6c2083a..e8b6a0e 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +631,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +1372,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -17078,7 +19084,7 @@ index 6c2083a..e8b6a0e 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +643,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +1384,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -17090,7 +19096,15 @@ index 6c2083a..e8b6a0e 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -586,17 +677,26 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
+@@ -579,24 +1411,33 @@ void DrawRebindPrompt() {
+ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t target,
+                     float width = 220.0f) {
+     const std::string caption = std::string(KeyBindingName(scancode)) + "##binding";
+-    if (ImGui::Button(caption.c_str(), ImVec2(width, 0.0f))) BeginRebind(kind, target, label);
++    if (ImGui::Button(caption.c_str(), ImVec2(Px(width), 0.0f))) BeginRebind(kind, target, label);
+     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+     ImGui::TextUnformatted(label);
+ 
  }
  
  void ApplyKeyboardPreset(uint32_t port) {
@@ -17123,7 +19137,7 @@ index 6c2083a..e8b6a0e 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +725,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +1466,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -17142,7 +19156,25 @@ index 6c2083a..e8b6a0e 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -727,6 +832,70 @@ void DrawExpressionSettings() {
+@@ -663,7 +1509,7 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
+ }
+ 
+ void DrawExpressionSettings() {
+-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 440.0f);
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(440.0f));
+     ImGui::TextDisabled(
+         "Optional. An expression overrides nothing: its result is combined with the "
+         "button mapping above. Operators ! & | ^ and functions if, min, max, clamp, "
+@@ -709,7 +1555,7 @@ void DrawExpressionSettings() {
+     for (size_t i = 0; i < InputBindings::kControls.size(); ++i) {
+         ImGui::PushID(static_cast<int>(i) + 2000);
+         std::string& text = buffers[i];
+-        ImGui::SetNextItemWidth(300.0f);
++        ImGui::SetNextItemWidth(Px(300.0f));
+         if (ImGui::InputText(InputBindings::kControls[i].label, text.data(), text.capacity() + 1,
+                              ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
+                              ExpressionResizeCallback, &text)) {
+@@ -727,6 +1573,70 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -17166,7 +19198,7 @@ index 6c2083a..e8b6a0e 100644
 +    const std::string caption = std::string(buttonName) + "##fastforwardbutton";
 +    const bool havePad = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort)) >= 0;
 +    ImGui::BeginDisabled(!havePad);
-+    if (ImGui::Button(caption.c_str(), ImVec2(220.0f, 0.0f))) {
++    if (ImGui::Button(caption.c_str(), ImVec2(Px(220.0f), 0.0f))) {
 +        BeginRebind(RebindKind::FastForwardButton, 0, "Fast-forward button");
 +    }
 +    ImGui::EndDisabled();
@@ -17184,7 +19216,7 @@ index 6c2083a..e8b6a0e 100644
 +    }
 +    ImGui::Separator();
 +    static constexpr const char* kConfirmButtonLabels[] = {"Nintendo (right confirms)", "Xbox / PlayStation (bottom confirms)"};
-+    ImGui::SetNextItemWidth(220.0f);
++    ImGui::SetNextItemWidth(Px(220.0f));
 +    if (ImGui::Combo("Confirm button", &g_confirmButton, kConfirmButtonLabels, 2)) {
 +        PAD_HLE_SetLifeKingConfirmBottom(g_confirmButton == 1);
 +        RuntimeConfigFile::SetConfirmButton(g_confirmButton == 1 ? "bottom" : "right");
@@ -17193,7 +19225,7 @@ index 6c2083a..e8b6a0e 100644
 +        ? "Controller: bottom button (A / Cross) confirms, right button (B / Circle) cancels. The keyboard and mouse do not change."
 +        : "Controller: right button (B / Circle) confirms, bottom button (A / Cross) cancels, as on the Wii. The keyboard and mouse do not change.");
 +    static constexpr const char* kCameraModeLabels[] = {"Original", "Modern"};
-+    ImGui::SetNextItemWidth(220.0f);
++    ImGui::SetNextItemWidth(Px(220.0f));
 +    if (ImGui::Combo("Camera", &g_cameraMode, kCameraModeLabels, 2)) {
 +        LifeKing_HLE_SetCameraMode(g_cameraMode);
 +        RuntimeConfigFile::SetCameraMode(g_cameraMode == 1 ? "modern" : "original");
@@ -17201,7 +19233,7 @@ index 6c2083a..e8b6a0e 100644
 +    ImGui::TextDisabled(g_cameraMode == 1
 +        ? "In play: right stick, the mouse (or J/L I/K) turns the camera freely, mouse wheel or L2/R2 zoom (in menus the wheel scrolls), R3 or middle click puts it behind the king. Scenes keep the game's camera."
 +        : "The game's own camera.");
-+    ImGui::SetNextItemWidth(220.0f);
++    ImGui::SetNextItemWidth(Px(220.0f));
 +    if (ImGui::SliderInt("Mouse camera speed", &g_mouseSensitivityPercent, 10, 500, "%d%%")) {
 +        const float sensitivity = static_cast<float>(g_mouseSensitivityPercent) / 100.0f;
 +        LifeKing_HLE_SetMouseSensitivity(sensitivity);
@@ -17213,7 +19245,43 @@ index 6c2083a..e8b6a0e 100644
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -1064,7 +1233,9 @@ void DrawControllerSettings() {
+@@ -782,7 +1692,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+ 
+     ImGui::Indent();
+     int sensitivity = MotionTrick::Sensitivity();
+-    ImGui::SetNextItemWidth(160.0f);
++    ImGui::SetNextItemWidth(Px(160.0f));
+     if (ImGui::SliderInt("Sensitivity##motion", &sensitivity, MotionTrick::kMinSensitivity,
+                          MotionTrick::kMaxSensitivity, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+         MotionTrick::SetSensitivity(sensitivity);
+@@ -793,7 +1703,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+ 
+     constexpr float kMeterScale = 1.5f;
+     const ImVec2 meterPos = ImGui::GetCursorScreenPos();
+-    const ImVec2 meterSize(160.0f, ImGui::GetFrameHeight() * 0.6f);
++    const ImVec2 meterSize(Px(160.0f), ImGui::GetFrameHeight() * 0.6f);
+     ImGui::ProgressBar(std::min(status.intensity / kMeterScale, 1.0f), meterSize, "");
+     const float thresholdX = meterPos.x + meterSize.x / kMeterScale;
+     ImGui::GetWindowDrawList()->AddLine(ImVec2(thresholdX, meterPos.y), ImVec2(thresholdX, meterPos.y + meterSize.y),
+@@ -984,7 +1894,7 @@ void DrawPlayerRow(uint32_t port) {
+     if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(port))) {
+         g_controllerPort = static_cast<int>(port);
+     }
+-    ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + 16.0f);
++    ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + Px(16.0f));
+     ImGui::SetNextItemWidth(-FLT_MIN);
+     if (ImGui::BeginCombo("##device", preview.c_str())) {
+         g_controllerPort = static_cast<int>(port);
+@@ -1020,7 +1930,7 @@ void DrawPlayerRow(uint32_t port) {
+ }
+ 
+ void DrawControllerSettings() {
+-    ImGui::Dummy(ImVec2(kControllerMenuWidth, 0.0f));
++    ImGui::Dummy(ImVec2(Px(kControllerMenuWidth), 0.0f));
+     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
+         DrawPlayerRow(port);
+     }
+@@ -1064,32 +1974,37 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -17223,7 +19291,10 @@ index 6c2083a..e8b6a0e 100644
  }
  
  void DrawAudioSettings() {
-@@ -1074,22 +1245,25 @@ void DrawAudioSettings() {
+-    ImGui::SetNextItemWidth(220.0f);
++    ImGui::SetNextItemWidth(Px(220.0f));
+     if (ImGui::SliderInt("Master", &g_audioVolumePercent, 0, 100, "%d%%")) {
+         const float volume = static_cast<float>(g_audioVolumePercent) / 100.0f;
          AudioBackend::Instance().SetMasterVolume(volume);
          RuntimeConfigFile::SetAudioVolume(volume);
      }
@@ -17253,7 +19324,16 @@ index 6c2083a..e8b6a0e 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1114,6 +1288,9 @@ void DrawAudioSettings() {
+@@ -1101,7 +2016,7 @@ void DrawAudioSettings() {
+     }
+     ImGui::SameLine();
+     DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
+-                   std::max(60.0f, labelColumn - ImGui::GetCursorPosX()));
++                   std::max(Px(60.0f), labelColumn - ImGui::GetCursorPosX()));
+     ImGui::Separator();
+     if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
+         // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
+@@ -1114,6 +2029,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -17263,7 +19343,7 @@ index 6c2083a..e8b6a0e 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,24 +1321,254 @@ void DrawAudioSettings() {
+@@ -1144,24 +2062,280 @@ void DrawAudioSettings() {
      }
  }
  
@@ -17299,7 +19379,7 @@ index 6c2083a..e8b6a0e 100644
 +        {"Vulkan", "vulkan"},
 +    }};
 +#endif
-+    static int selected = [] {
++    const auto savedChoice = [] {
 +        const std::string saved = RuntimeConfigFile::GraphicsApi("auto");
 +        for (size_t i = 0; i < kChoices.size(); ++i) {
 +            if (saved == kChoices[i].configName) {
@@ -17310,8 +19390,9 @@ index 6c2083a..e8b6a0e 100644
 -            g_widescreen = false;
 -            RuntimeConfigFile::SetWidescreen(false);
 +        return 0;
-+    }();
-+    static const int atLaunch = selected;
++    };
++    static const int atLaunch = savedChoice();
++    int selected = savedChoice();
 +
 +    if (ImGui::BeginCombo("Graphics API (next launch)", kChoices[static_cast<size_t>(selected)].label)) {
 +        for (size_t i = 0; i < kChoices.size(); ++i) {
@@ -17489,6 +19570,31 @@ index 6c2083a..e8b6a0e 100644
 +    ImGui::TextDisabled("To make a pack with the AI upscaler, use the launcher: Texture packs.");
 +}
 +
++// The internal resolution (it was the "Resolution" menu of the old F10 bar).
++void DrawResolutionChoice() {
++    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
++        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
++    });
++    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
++    if (ImGui::BeginCombo("Resolution", resolutionLabel)) {
++        for (const auto& resolution : kResolutions) {
++            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
++            const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
++            ImGui::BeginDisabled(disabled);
++            const bool clicked = ImGui::Selectable(resolution.label, selected);
++            ImGui::EndDisabled();
++            if (clicked && !selected) {
++                SetResolutionScale(resolution.scale);
++            }
++            if (selected) {
++                ImGui::SetItemDefaultFocus();
++            }
++        }
++        ImGui::EndCombo();
++    }
++}
++
++// F10 > Display.
 +void DrawGraphicsSettings() {
 +    g_displayMode = static_cast<int>(aurora_get_display_mode());
 +    // The aspect, force-aspect and bloom settings below drive Mario Kart Wii's own screens and
@@ -17531,7 +19637,7 @@ index 6c2083a..e8b6a0e 100644
      ImGui::Separator();
      struct EffectFlag {
          const char* label;
-@@ -1172,6 +1579,9 @@ void DrawGraphicsSettings() {
+@@ -1172,6 +2346,9 @@ void DrawGraphicsSettings() {
      }};
  
      for (const auto& effect : kEffectFlags) {
@@ -17541,7 +19647,7 @@ index 6c2083a..e8b6a0e 100644
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +1593,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +2360,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -17554,7 +19660,7 @@ index 6c2083a..e8b6a0e 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +1617,48 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +2384,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -17590,7 +19696,7 @@ index 6c2083a..e8b6a0e 100644
 +            }
 +            ImGui::EndCombo();
 +        }
-+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
++        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(380.0f));
 +        ImGui::TextDisabled("The game keeps its speed at every rate. Running now at %d FPS. With VSync on, "
 +                            "choose at most your screen's refresh rate.", LifeKing_GameFps());
 +        ImGui::PopTextWrapPos();
@@ -17606,11 +19712,25 @@ index 6c2083a..e8b6a0e 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1285,8 +1732,110 @@ void DrawGraphicsSettings() {
+@@ -1235,7 +2449,7 @@ void DrawGraphicsSettings() {
+             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
+         }
+     }
+-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + Px(380.0f));
+     ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
+     ImGui::PopTextWrapPos();
+ #if defined(__APPLE__)
+@@ -1285,8 +2499,108 @@ void DrawGraphicsSettings() {
      if (ImGui::Checkbox("Show FPS", &g_showFps)) {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
-+    ImGui::SeparatorText("Textures");
+-    ImGui::Separator();
+-    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
++}
++
++// F10 > Textures: texture packs, dumps and normal maps.
++void DrawTexturePageSettings() {
 +    DrawTextureSettings();
 +    if (GuestRegion::IsForeignGame()) {
 +        // Normal maps of the texture pack, lit by the sun (lifeking_normal_maps.cpp).
@@ -17638,7 +19758,10 @@ index 6c2083a..e8b6a0e 100644
 +        ImGui::TextDisabled("Relief lit by the sun, from <name>_n (buildings), _ng (ground), _nv (grass) and _nc (characters) files in the pack.\n"
 +                            "F6: texture pack off/on. F7: normal maps off/on.");
 +    }
-+    ImGui::Separator();
++}
++
++// F10 > World: field of view, level of detail and shadows.
++void DrawWorldSettings() {
 +    const int minFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMinFieldOfView * 100.0f));
 +    const int maxFieldOfView = static_cast<int>(std::lround(RuntimeConfigFile::kMaxFieldOfView * 100.0f));
 +    if (ImGui::SliderInt("Field of view", &g_fieldOfViewPercent, minFieldOfView, maxFieldOfView, "%d%%",
@@ -17705,20 +19828,11 @@ index 6c2083a..e8b6a0e 100644
 +            }
 +        }
 +        ImGui::TextDisabled("Shadows under the characters: a higher resolution gives finer edges, soft shadows blur them.");
-+        DrawUiScaleSettings();
 +    }
-+    // Fast loading (black screens between areas go by faster) is always on. Holding a key or
-+    // button to fast-forward everything is chosen in the Controls part (DrawFastForwardSettings).
-     ImGui::Separator();
--    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
-+    DrawLanguageChoice();
-+    ImGui::Separator();
-+    ImGui::Text("Graphics API in use: %s", GraphicsApiDisplayName());
-+    DrawGraphicsApiChoice();
  }
  
  void DrawFpsOverlay() {
-@@ -1297,7 +1846,8 @@ void DrawFpsOverlay() {
+@@ -1297,13 +2611,14 @@ void DrawFpsOverlay() {
      const bool interpolationInactive = targetFps > 60 && !aurora_display_shows_interpolation();
      const bool unevenPacing =
          !g_vsync && !interpolationInactive && refreshRate > 0.0 && targetFps > refreshRate + 1.0;
@@ -17728,7 +19842,15 @@ index 6c2083a..e8b6a0e 100644
          return;
      }
  
-@@ -1329,6 +1879,9 @@ void DrawFpsOverlay() {
+     const ImGuiIO& io = ImGui::GetIO();
+-    constexpr float kMargin = 10.0f;
+-    const float top = g_topBarVisible ? ImGui::GetFrameHeight() + kMargin : kMargin;
++    const float kMargin = Px(10.0f);
++    const float top = kMargin;
+     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+     ImGui::SetNextWindowBgAlpha(0.55f);
+     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
+@@ -1329,6 +2644,9 @@ void DrawFpsOverlay() {
                                     presentTiming.effectiveFramesPerSecond);
              }
          }
@@ -17738,7 +19860,22 @@ index 6c2083a..e8b6a0e 100644
          if (interpolationInactive) {
              ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
                                 "%u FPS interpolation has no effect on a %.0f Hz display.", targetFps,
-@@ -1390,7 +1943,7 @@ void DrawStartupScreen() {
+@@ -1350,11 +2668,11 @@ void DrawShaderCompilationStatus() {
+         return;
+     }
+ 
+-    constexpr float kMargin = 10.0f;
+-    const float top = g_topBarVisible ? ImGui::GetFrameHeight() + kMargin : kMargin;
++    const float kMargin = Px(10.0f);
++    const float top = kMargin;
+     ImGui::SetNextWindowPos(ImVec2(kMargin, top), ImGuiCond_Always);
+     ImGui::SetNextWindowBgAlpha(0.55f);
+-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(7.0f, 4.0f));
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(7.0f), Px(4.0f)));
+     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoDecoration |
+                                         ImGuiWindowFlags_NoFocusOnAppearing |
+@@ -1390,7 +2708,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -17747,48 +19884,293 @@ index 6c2083a..e8b6a0e 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1485,7 +2038,7 @@ void DrawTopBar() {
-     ImGui::End();
-     if (!ImGui::BeginMainMenuBar()) return;
- 
--    ImGui::TextUnformatted("WiiCompiled");
-+    ImGui::TextUnformatted(LIFEKING_APP_NAME);
-     ImGui::Separator();
-     const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
-         return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-@@ -1533,6 +2086,18 @@ void DrawTopBar() {
-         ImGui::EndMenu();
-     }
- 
-+    // Game mods that are on and have something to show (hle/game_mods/).
-+    if (GameMods::HasSettings() && ImGui::BeginMenu("Mods")) {
-+        GameMods::DrawSettings();
-+        ImGui::EndMenu();
-+    }
-+
-+    // The game's cheats, apart from the mods (hle/game_mods/).
-+    if (GameMods::HasCheats() && ImGui::BeginMenu("Cheats")) {
-+        GameMods::DrawCheats();
-+        ImGui::EndMenu();
-+    }
-+
-     const ImGuiStyle& style = ImGui::GetStyle();
-     const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
-     const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-@@ -1547,6 +2112,12 @@ void DrawTopBar() {
-     ImGui::EndMainMenuBar();
+@@ -1438,9 +2756,9 @@ void DrawExitPrompt() {
+     if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
+     if (!ImGui::BeginPopupModal(kTitle, &g_exitPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
+     ImGui::TextUnformatted("Quit the game?");
+-    if (ImGui::Button("Exit", ImVec2(120.0f, 0.0f))) ExitForAuroraWindowClose();
++    if (ImGui::Button("Exit", ImVec2(Px(120.0f), 0.0f))) ExitForAuroraWindowClose();
+     ImGui::SameLine();
+-    if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f))) g_exitPromptOpen = false;
++    if (ImGui::Button("Cancel", ImVec2(Px(120.0f), 0.0f))) g_exitPromptOpen = false;
+     if (!g_exitPromptOpen) ImGui::CloseCurrentPopup();
+     ImGui::EndPopup();
+ }
+@@ -1451,100 +2769,198 @@ void DrawRestartPrompt() {
+     if (!ImGui::BeginPopupModal(kTitle, &g_restartPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
+     ImGui::TextUnformatted(g_wiiRemotesEnabled ? "Wii Remotes will be used after you restart the game."
+                                                : "Wii Remotes will stop being used after you restart the game.");
+-    if (ImGui::Button("Exit now", ImVec2(140.0f, 0.0f))) ExitForAuroraWindowClose();
++    if (ImGui::Button("Exit now", ImVec2(Px(140.0f), 0.0f))) ExitForAuroraWindowClose();
+     ImGui::SameLine();
+-    if (ImGui::Button("Restart later", ImVec2(140.0f, 0.0f))) g_restartPromptOpen = false;
++    if (ImGui::Button("Restart later", ImVec2(Px(140.0f), 0.0f))) g_restartPromptOpen = false;
+     if (!g_restartPromptOpen) ImGui::CloseCurrentPopup();
+     ImGui::EndPopup();
  }
  
++// KINGLIFE_F10_WINDOW: F10 is one window that floats over the game (move it by its title bar,
++// resize it by its corner). A list of pages at the left, the page at the right, and the buttons
++// to return to the game or quit at the bottom. Its colors and transparency are chosen in
++// Interface (DrawOverlayLookSettings).
++enum SettingsPage : int {
++    kPageDisplay,
++    kPagePicture,
++    kPageWorld,
++    kPageTextures,
++    kPageCelShading,
++    kPageControls,
++    kPageAudio,
++    kPageInterface,
++    kPageMods,
++    kPageCheats,
++    kPageDebug,
++    kPageCount,
++};
++int g_settingsPage = kPageDisplay;
++
++const char* SettingsPageLabel(int page) {
++    switch (page) {
++    case kPageDisplay: return "Display";
++    case kPagePicture: return "Picture and HDR";
++    case kPageWorld: return "World and shadows";
++    case kPageTextures: return "Textures";
++    case kPageCelShading: return "Cel shading";
++    case kPageControls: return "Controls";
++    case kPageAudio: return "Audio";
++    case kPageInterface: return "Interface";
++    case kPageMods: return "Mods";
++    case kPageCheats: return "Cheats";
++    case kPageDebug: return "Debug";
++    }
++    return "";
++}
++
++bool SettingsPageShown(int page) {
++    switch (page) {
++    case kPageMods: return GameMods::HasSettings();
++    case kPageCheats: return GameMods::HasCheats();
++    default: return true;
++    }
++}
++
++void DrawSettingsPage(int page) {
++    switch (page) {
++    case kPageDisplay:
++        DrawResolutionChoice();
++        DrawGraphicsSettings();
++        ImGui::SeparatorText("Anti-aliasing");
++        DrawAntiAliasingSettings();
++        ImGui::SeparatorText("Graphics API");
++        ImGui::Text("In use: %s", GraphicsApiDisplayName());
++        DrawGraphicsApiChoice();
++        break;
++    case kPagePicture:
++        ImGui::SeparatorText("Picture");
++        DrawPictureSettings();
++        ImGui::SeparatorText("HDR");
++        DrawHdrSettings();
++        break;
++    case kPageWorld:
++        DrawWorldSettings();
++        ImGui::SeparatorText("Ambient occlusion");
++        DrawAmbientOcclusionSettings();
++        break;
++    case kPageTextures:
++        DrawTexturePageSettings();
++        break;
++    case kPageCelShading:
++        DrawCelSettings();
++        break;
++    case kPageControls:
++        DrawControllerSettings();
++        DrawRebindPrompt();
++        break;
++    case kPageAudio:
++        DrawAudioSettings();
++        DrawRebindPrompt();
++        break;
++    case kPageInterface:
++        ImGui::SeparatorText("This window");
++        DrawOverlayLookSettings();
++        ImGui::SeparatorText("Game");
++        DrawLanguageChoice();
++        if (GuestRegion::IsForeignGame()) {
++            DrawUiScaleSettings();
++        }
++        ImGui::SeparatorText("Discord");
++        lifeking_discord::DrawSettings();
++        break;
++    case kPageMods:
++        GameMods::DrawSettings();
++        break;
++    case kPageCheats:
++        GameMods::DrawCheats();
++        break;
++    case kPageDebug:
++        lifeking_textlog::DrawSettings();
++        break;
++    }
++}
++
+ void DrawTopBar() {
+     if (!g_topBarVisible) {
+         return;
+     }
++    DrawCelWindow();
+ 
+     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+-    ImGui::GetBackgroundDrawList()->AddRectFilled(viewport->Pos,
+-        ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
+-        IM_COL32(0, 0, 0, 70));
+-    constexpr float kHintMargin = 10.0f;
+-    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f,
+-                                 viewport->Pos.y + ImGui::GetFrameHeight() + kHintMargin),
+-                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+-    ImGui::SetNextWindowBgAlpha(0.55f);
+-    if (ImGui::Begin("Settings input hint", nullptr,
+-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+-                     ImGuiWindowFlags_NoFocusOnAppearing)) {
+-        for (const char* line : {"Settings open - game controls disabled.",
+-                                 "Press F10 to return to the game."}) {
+-            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(line).x) * 0.5f);
+-            ImGui::TextUnformatted(line);
++    const ImVec2 defaultSize(std::min(Px(900.0f), viewport->Size.x * 0.9f),
++                             std::min(Px(640.0f), viewport->Size.y * 0.85f));
++    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
++    ImGui::SetNextWindowSize(defaultSize, ImGuiCond_FirstUseEver);
++    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(Px(560.0f), viewport->Size.x), std::min(Px(320.0f), viewport->Size.y)),
++                                        viewport->Size);
++    const std::string title = std::string(LIFEKING_APP_NAME) + "  -  Settings  (" + GraphicsApiDisplayName() +
++                              ")###KingLifeSettings";
++    bool open = true;
++    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
++        const ImGuiStyle& style = ImGui::GetStyle();
++        const float footerHeight = ImGui::GetFrameHeight() + style.ItemSpacing.y * 2.0f + Px(2.0f);
++
++        // Pages.
++        if (!SettingsPageShown(g_settingsPage)) {
++            g_settingsPage = kPageDisplay;
+         }
+-    }
+-    ImGui::End();
+-    if (!ImGui::BeginMainMenuBar()) return;
+-
+-    ImGui::TextUnformatted("WiiCompiled");
+-    ImGui::Separator();
+-    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
+-        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
+-    });
+-    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
+-    const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
+-    if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
+-        for (const auto& resolution : kResolutions) {
+-            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
+-            const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
+-            ImGui::BeginDisabled(disabled);
+-            const bool clicked = ImGui::MenuItem(resolution.label, nullptr, selected);
+-            ImGui::EndDisabled();
+-            if (clicked) {
+-                SetResolutionScale(resolution.scale);
++        if (ImGui::BeginChild("##pages", ImVec2(Px(190.0f), -footerHeight), ImGuiChildFlags_Borders)) {
++            for (int page = 0; page < kPageCount; ++page) {
++                if (!SettingsPageShown(page)) {
++                    continue;
++                }
++                if (page == kPageControls || page == kPageInterface) {
++                    ImGui::Spacing();
++                }
++                if (ImGui::Selectable(SettingsPageLabel(page), g_settingsPage == page, 0,
++                                      ImVec2(0.0f, ImGui::GetFrameHeight()))) {
++                    g_settingsPage = page;
++                }
+             }
+         }
+-        ImGui::EndMenu();
+-    }
+-
+-    if (ImGui::BeginMenu("Graphics")) {
+-        DrawGraphicsSettings();
+-        ImGui::EndMenu();
+-    }
++        ImGui::EndChild();
++        ImGui::SameLine();
+ 
+-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.75f));
+-    if (ImGui::BeginMenu("Controller settings")) {
+-        DrawControllerSettings();
+-        // Nest capture under this menu so opening/closing the modal preserves
+-        // the settings popup and its current port and scroll position.
+-        DrawRebindPrompt();
+-        ImGui::EndMenu();
+-    }
++        // The page.
++        if (ImGui::BeginChild("##page", ImVec2(0.0f, -footerHeight), ImGuiChildFlags_None,
++                              ImGuiWindowFlags_HorizontalScrollbar)) {
++            ImGui::SeparatorText(SettingsPageLabel(g_settingsPage));
++            ImGui::PushItemWidth(std::min(Px(320.0f), ImGui::GetContentRegionAvail().x * 0.5f));
++            DrawSettingsPage(g_settingsPage);
++            ImGui::PopItemWidth();
++        }
++        ImGui::EndChild();
+ 
+-    const std::string audioLabel = g_audioMuted
+-        ? "Audio: Muted"
+-        : "Audio: " + std::to_string(g_audioVolumePercent) + "%";
+-    // Keep the popup ID stable while the Master slider changes the visible
+-    // label. Without the ### suffix, ImGui treats every new percentage as a
+-    // different menu and closes the popup on the first drag update.
+-    const std::string audioMenuLabel = audioLabel + "###AudioSettingsMenu";
+-    if (ImGui::BeginMenu(audioMenuLabel.c_str())) {
+-        DrawAudioSettings();
+-        DrawRebindPrompt();
+-        ImGui::EndMenu();
++        // Footer.
++        ImGui::Separator();
++        ImGui::AlignTextToFramePadding();
++        ImGui::TextDisabled("Game controls are paused. Press F10 to return to the game.");
++        const float returnWidth = ImGui::CalcTextSize("Return to game (F10)").x + style.FramePadding.x * 2.0f;
++        const float quitWidth = ImGui::CalcTextSize("Quit game").x + style.FramePadding.x * 2.0f;
++        ImGui::SameLine();
++        const float buttonsWidth = returnWidth + quitWidth + style.ItemSpacing.x;
++        const float freeWidth = ImGui::GetContentRegionAvail().x;
++        if (freeWidth > buttonsWidth) {
++            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + freeWidth - buttonsWidth);
++        }
++        if (ImGui::Button("Return to game (F10)")) {
++            open = false;
++        }
++        ImGui::SameLine();
++        if (ImGui::Button("Quit game")) {
++            g_exitPromptOpen = true;
++        }
+     }
+-
+-    const ImGuiStyle& style = ImGui::GetStyle();
+-    const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
+-    const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
+-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
+-                                  ImGui::GetWindowWidth() - hideWidth - exitWidth - style.ItemSpacing.x - 8.0f));
+-    if (ImGui::MenuItem("Hide (F10)")) {
++    ImGui::End();
++    if (!open) {
+         SetTopBarVisible(false);
+     }
+-    if (ImGui::MenuItem("X")) {
+-        g_exitPromptOpen = true;
+-    }
+-    ImGui::EndMainMenuBar();
++}
++
 +// My Life as a King (WFCPGD), where Esc is one of the game's buttons.
 +bool IsLifeKingGame() {
 +    const char* id = GuestRegion::CurrentFacts().gameId;
 +    return GuestRegion::IsForeignGame() && id != nullptr && std::strcmp(id, "WFCPGD") == 0;
-+}
-+
+ }
+ 
  // Steam's desktop layout maps B to Escape on Valve controllers.
- bool ValveControllerConnected() {
-     int count = 0;
-@@ -1614,8 +2185,391 @@ void ApplyInputBlockState() {
+@@ -1614,8 +3030,428 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -17837,6 +20219,9 @@ index 6c2083a..e8b6a0e 100644
 +std::string GameMenuValue(const std::string& key, int step) {
 +    if (!key.empty() && key[0] == '=') {
 +        return key.substr(1);
++    }
++    if (key == "text_log") {
++        return lifeking_textlog::GameMenuValue(step);
 +    }
 +    if (key == "resolution") {
 +        int index = 0;
@@ -18174,13 +20559,47 @@ index 6c2083a..e8b6a0e 100644
 +    }
 +}
 +
++void ApplyHdrSettings() noexcept { ApplyHdr(); }
++
++namespace {
++// KINGLIFE_F10_WINDOW: the game window's title names the graphics API in use, for example
++// "KingLife 1.2 D3D12" (Liara, 2026-12-04).
++const char* GraphicsApiShortName() {
++    switch (aurora_get_backend()) {
++    case BACKEND_D3D11: return "D3D11";
++    case BACKEND_D3D12: return "D3D12";
++    case BACKEND_METAL: return "Metal";
++    case BACKEND_VULKAN: return "Vulkan";
++    case BACKEND_OPENGL: return "OpenGL";
++    case BACKEND_OPENGLES: return "OpenGL ES";
++    case BACKEND_WEBGPU: return "WebGPU";
++    default: return "";
++    }
++}
++
++void SetWindowTitleWithGraphicsApi() {
++    SDL_Window* window = aurora_get_window();
++    if (window == nullptr) {
++        return;
++    }
++    std::string title = LIFEKING_APP_NAME;
++    if (const char* api = GraphicsApiShortName(); api[0] != '\0') {
++        title += ' ';
++        title += api;
++    }
++    SDL_SetWindowTitle(window, title.c_str());
++}
++
++}  // namespace
++
  void InitializeRuntimeSettings() noexcept {
++    SetWindowTitleWithGraphicsApi();
      PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
 +    PAD_HLE_SetLifeKingConfirmBottom(g_confirmButton == 1);
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +2581,19 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,6 +3463,22 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -18192,6 +20611,9 @@ index 6c2083a..e8b6a0e 100644
 +    LifeKing_HLE_SetShadowSoftness(g_shadowSoftness);
 +    LifeKing_HLE_SetShadowDistance(g_shadowDistance);
 +    ApplyNormalMaps();
++    ApplyHdr();
++    ApplyCel();
++    ApplyAa();
 +    for (int i = 0; i < std::min(LifeKing_HLE_UiScaleCategoryCount(), kMaxUiScaleCategories); ++i) {
 +        const float scale = RuntimeConfigFile::UiScale(LifeKing_HLE_UiScaleCategoryKey(i), 1.0f);
 +        g_uiScalePercent[i] = static_cast<int>(std::lround(scale * 100.0f));
@@ -18200,7 +20622,16 @@ index 6c2083a..e8b6a0e 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1658,11 +2625,28 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1647,6 +3499,8 @@ void InitializeRuntimeSettings() noexcept {
+ }
+ 
+ void HandleEvents(const AuroraEvent* events) noexcept {
++    // Between frames: the F10 menu scale (font and style).
++    ApplyOverlayUiScale();
+     if (!events) {
+         return;
+     }
+@@ -1658,11 +3512,35 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -18227,10 +20658,17 @@ index 6c2083a..e8b6a0e 100644
 +            RuntimeConfigFile::SetNormalMaps(g_normalMaps);
 +            ShowHotkeyNotice(g_normalMaps ? "Normal maps: On" : "Normal maps: Off");
 +        }
++        // F8: cel shading on / off (saved; aurora lib/webgpu/cel.cpp).
++        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F8)) {
++            g_celShading = !g_celShading;
++            ApplyCel();
++            RuntimeConfigFile::SetCelShading(g_celShading);
++            ShowHotkeyNotice(g_celShading ? "Cel shading: On" : "Cel shading: Off");
++        }
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +2664,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +3558,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -18241,7 +20679,7 @@ index 6c2083a..e8b6a0e 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +2700,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +3594,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -18249,7 +20687,12 @@ index 6c2083a..e8b6a0e 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1727,11 +2714,27 @@ void Draw() noexcept {
+@@ -1723,15 +3604,32 @@ void Draw() noexcept {
+         DrawShaderCompilationStatus();
+     }
+     DrawFpsOverlay();
++    lifeking_textlog::DrawOverlay();
+     DrawTopBar();
      DrawExitPrompt();
      DrawRestartPrompt();
      controller_mapping_wizard::Draw();

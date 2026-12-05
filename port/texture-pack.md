@@ -120,6 +120,31 @@ Command line (same options as the Last Guardian generator):
 powershell -NoProfile -ExecutionPolicy Bypass -File texpack\texpack.ps1 -Gpu nvidia|amd|cpu -Name "UltraSharp 4x" -Game lifeking-data -Packs UserData\texture_packs [-Scale 2|4] [-MaxSize 2048|4096|8192] [-MinSize 16] [-Jobs 1] [-EncodeJobs 6] [-All] [-Only text] [-Clean]
 ```
 
+## Storybook pack (painted look, test)
+
+`port/tools/texpack/make_storybook_pack.py` makes a second pack from an AI-upscaled pack: the
+textures of the 3D world and of the characters are painted in the look of the series' official
+artwork, for the cel shading "Storybook" look.
+
+1. Paint: an edge-preserving filter (generalized Kuwahara, about 1.5 original texels) makes flat
+   patches of paint.
+2. Pigment: the paint is a little darker at the borders of the patches, with a light wash.
+3. Pencil: thin sepia lines (difference of Gaussians) on the strong edges. They are lighter on
+   the characters.
+4. Encode: BC7 with all mip levels; alpha does not change.
+
+Fonts, menus, icons, effects, the Wii pictures and the normal maps are copied from the source
+pack without change, so the UI stays upscaled.
+
+```
+python port/tools/texpack/make_storybook_pack.py "<texture_packs>/UltraSharp 4x" "<texture_packs>/Storybook 4x" --texconv <texconv.exe> [--strength 0..2] [--lines 0..2] [--only text] [--device cuda|cpu]
+```
+
+It needs the kit Python (numpy, Pillow, torch) and the `<source>.work/png` folder of the source
+pack. It only reads the source pack. Run it again to continue; new `--strength` or `--lines`
+values make all textures again. On an RTX 5080: about 1 minute to paint 305 textures, then the
+BC7 encode.
+
 ## Using a pack
 
 - F10, *Video*, *Textures*, **Texture pack**: select a pack or *Off*. The change is live.

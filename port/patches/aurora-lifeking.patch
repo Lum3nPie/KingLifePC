@@ -1,3 +1,124 @@
+diff --git a/cmake/aurora_core.cmake b/cmake/aurora_core.cmake
+index 0a5178a..fa475ff 100644
+--- a/cmake/aurora_core.cmake
++++ b/cmake/aurora_core.cmake
+@@ -87,6 +87,9 @@ if (AURORA_ENABLE_GX)
+     target_compile_definitions(aurora_core PUBLIC AURORA_ENABLE_GX WEBGPU_DAWN)
+     target_sources(aurora_core PRIVATE
+             lib/webgpu/gpu.cpp
++            lib/webgpu/hdr.cpp
++            lib/webgpu/cel.cpp
++            lib/webgpu/aa.cpp
+             lib/webgpu/gpu_cache.cpp
+             lib/webgpu/gpu_prof.cpp
+             lib/gfx/presentation.cpp
+@@ -97,6 +100,10 @@ if (AURORA_ENABLE_GX)
+         set_source_files_properties(lib/dawn/TracyPlatform.cpp PROPERTIES COMPILE_FLAGS -fno-rtti)
+     endif ()
+     target_link_libraries(aurora_core PRIVATE dawn::webgpu_dawn)
++    if (WIN32)
++        # LifeKing HDR output (lib/webgpu/hdr.cpp): D3D11 swapchain sharing a texture with Dawn.
++        target_link_libraries(aurora_core PRIVATE d3d11 dxgi)
++    endif ()
+     if (APPLE AND DAWN_ENABLE_METAL)
+         find_library(AURORA_METALFX_FRAMEWORK MetalFX)
+     endif ()
+diff --git a/cmake/aurora_gx.cmake b/cmake/aurora_gx.cmake
+index 8e58167..3fd1402 100644
+--- a/cmake/aurora_gx.cmake
++++ b/cmake/aurora_gx.cmake
+@@ -27,6 +27,7 @@ add_library(aurora_gx STATIC
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/texture_replacement.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/attr_fmt.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/command_processor.cpp
++        ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/cel_scene.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/frame_interpolation.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
+diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
+index 0f2a02a..df7ee72 100644
+--- a/include/aurora/aurora.h
++++ b/include/aurora/aurora.h
+@@ -205,6 +205,79 @@ bool aurora_get_metalfx_spatial();
+ bool aurora_is_metalfx_spatial_supported();
+ AuroraMetalFXStatus aurora_get_metalfx_status();
+ void aurora_set_resampler(AuroraSampler sampler);
++
++// HDR output (LifeKing, lib/webgpu/hdr.cpp): Windows, D3D12 backend only. The SDR picture is
++// turned into HDR in a last pass; SDR output does not change while mode is OFF.
++typedef enum {
++  AURORA_HDR_MODE_OFF = 0,
++  AURORA_HDR_MODE_ON = 1,
++  AURORA_HDR_MODE_AUTO = 2,  // on while Windows has HDR on for the window's display
++} AuroraHdrMode;
++typedef enum {
++  AURORA_HDR_FORMAT_HDR10 = 0,  // R10G10B10A2, ST.2084 (PQ), Rec.2020
++  AURORA_HDR_FORMAT_SCRGB = 1,  // R16G16B16A16 float, linear, Rec.709 (1.0 = 80 nits)
++} AuroraHdrFormat;
++typedef struct {
++  AuroraHdrMode mode;
++  AuroraHdrFormat format;
++  float peakNits;        // brightest output; 0 = the display's own peak (1000 when unknown)
++  float paperWhiteNits;  // SDR white (UI, menus) in nits
++  float gamma;           // gamma of the SDR picture (2.2 = sRGB-like)
++  float contrast;        // 1 = unchanged
++  float saturation;      // 1 = unchanged
++  float highlights;      // 0..1: how far the brightest SDR parts reach toward peakNits
++} AuroraHdrSettings;
++typedef enum {
++  AURORA_HDR_STATUS_OFF,
++  AURORA_HDR_STATUS_ACTIVE,
++  AURORA_HDR_STATUS_WAITING_DISPLAY,  // Auto: the display is not in HDR mode
++  AURORA_HDR_STATUS_UNSUPPORTED,      // not Windows + D3D12, or no shared-texture support
++  AURORA_HDR_STATUS_ERROR,            // the HDR swapchain failed; SDR output is used
++} AuroraHdrStatus;
++typedef struct {
++  bool known;       // a DXGI output was found for the window
++  bool hdrEnabled;  // Windows HDR is on for that display
++  float maxNits;
++  float maxFullFrameNits;
++  float minNits;
++} AuroraHdrDisplayInfo;
++void aurora_set_hdr(const AuroraHdrSettings* settings);
++AuroraHdrStatus aurora_get_hdr_status();
++AuroraHdrDisplayInfo aurora_get_hdr_display_info();
++
++// Cel shading (LifeKing, lib/webgpu/cel.cpp): a post-process on the game picture, any graphics
++// API, SDR and HDR. Off by default; while off, nothing changes and no extra pass runs.
++typedef struct {
++  bool enabled;
++  int bands;               // 2-8 brightness bands
++  float bandSoftness;      // 0..1: 0 = hard steps between the bands
++  float outlineStrength;   // 0..1: 0 = no outlines
++  float outlineThickness;  // in pixels of the game's own 640x480 picture, 0.5-4
++  float outlineColor[3];   // sRGB 0..1
++  bool keepUi;             // leave the game's 2D UI as it is (see lib/gx/cel_scene.hpp)
++  // Storybook look (pencil and watercolour), all 0..1, 0 = off:
++  float lineDetail;   // lines on the smaller bends of a surface too (folds, corners)
++  float hatching;     // pencil strokes in the shadows
++  float paper;        // cream paper tint and grain
++  float warmth;       // warmer, a little less saturated colours
++  float watercolour;  // colour spreads past the lines, paler paint, uneven lines
++  float vignette;     // warm, darker edge around the picture
++  float textureDetail;  // 0..1: fine texture detail kept on top of the bands (0 = flat bands)
++  float animation;      // pencil animation: new strokes and grain N times a second (0 = fixed), 0-24
++  bool filter2dScreens;  // with keepUi: frames with no 3D scene (title screen) get the filter too
++} AuroraCelSettings;
++void aurora_set_cel_shading(const AuroraCelSettings* settings);
++
++// Anti-aliasing and ambient occlusion post-processes (LifeKing, lib/webgpu/aa.cpp), any graphics
++// API. Off by default; while off, no extra pass runs. MSAA is AuroraConfig.msaa instead.
++typedef struct {
++  bool smaa;           // smooth the edges of the picture
++  bool ssao;           // darken creases and contact areas of the 3D scene (the UI stays as it is)
++  float ssaoStrength;  // 0..1
++  float ssaoRadius;    // in world units of the game, 0.2-4
++  float ssaoSoftness;  // 0..1: blur of the occlusion, the same size in the world (wider up close)
++} AuroraAaSettings;
++void aurora_set_aa_settings(const AuroraAaSettings* settings);
+ /** Sets the clock timescale. Default 1.0f. 0.0f is paused. Range 0.0f-16.0f. */
+ void aurora_set_timescale(float scale);
+ 
 diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
 index 8422b2a..6da8641 100644
 --- a/include/aurora/gfx.h
@@ -149,10 +270,22 @@ index 9ea4d3f..2a5b762 100644
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..adf748e 100644
+index d08aa8d..8f2ddf6 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
-@@ -437,6 +437,7 @@ const AuroraEvent* update() noexcept {
+@@ -20,7 +20,11 @@
+ #include "imgui.hpp"
+ #include "webgpu/gpu.hpp"
+ #include "webgpu/gpu_prof.hpp"
++#include "webgpu/hdr.hpp"
++#include "webgpu/cel.hpp"
++#include "gx/cel_scene.hpp"
+ #include "webgpu/metalfx.hpp"
++#include "webgpu/aa.hpp"
+ #include <webgpu/webgpu_cpp.h>
+ #endif
+ 
+@@ -437,6 +441,7 @@ const AuroraEvent* update() noexcept {
      g_initialFrame = false;
      gamepad::initialize();
    }
@@ -160,7 +293,137 @@ index d08aa8d..adf748e 100644
    const auto* events = window::poll_events();
    gamepad::update();
    return events;
-@@ -791,6 +792,21 @@ void end_frame() noexcept {
+@@ -506,6 +511,8 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+     presentSource.format = displayCopy->format;
+   }
+   gx::g_gxState.displayCopyProduced = false;
++  // LifeKing cel shading: the 3D scene behind the display copy (gx/cel_scene.hpp).
++  auto celScene = gx::cel_scene::take_published();
+   const auto surfaceWidth = webgpu::g_graphicsConfig.surfaceConfiguration.width;
+   const auto surfaceHeight = webgpu::g_graphicsConfig.surfaceConfiguration.height;
+   float presentAspect = 0.f;
+@@ -530,7 +537,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+   const float brightness = video::brightness();
+   const bool metalfxEnabled = g_metalfxRequested.load();
+   gfx::end_frame([black, brightness, metalfxEnabled, rmlBindGroup = std::move(rmlBindGroup), rmlOverlay, viewport, presentSource,
+-                  displayCopy = std::move(displayCopy), schedule,
++                  displayCopy = std::move(displayCopy), celScene = std::move(celScene), schedule,
+                   imguiDrawData = std::move(imguiDrawData)](
+                      wgpu::CommandEncoder& encoder, std::vector<gfx::AfterSubmitCallback> afterSubmitCallbacks,
+                      const gfx::InterpolationReplay& replay) {
+@@ -548,12 +555,19 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+ 
+       wgpu::Texture currentTexture;
+       wgpu::TextureView currentView;
++      bool hdrFrame = false;
+       auto surfaceStatus = wgpu::SurfaceGetCurrentTextureStatus::Error;
+       uint64_t surfaceWaitNanos = 0;
+       if (show) {
+         window::SurfaceLock surfaceLock;
+ 
+-        if (window::is_presentable() && g_surface) {
++        if (window::is_presentable() && g_surface && webgpu::hdr::active()) {
++          // LifeKing HDR output: render the SDR frame as usual into the HDR pass's source.
++          if (webgpu::hdr::acquire(currentView)) {
++            hdrFrame = true;
++            surfaceStatus = wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal;
++          }
++        } else if (window::is_presentable() && g_surface) {
+           ZoneScopedN("Acquire texture");
+           wgpu::SurfaceTexture surfaceTexture;
+           const uint64_t acquireStart = gfx::presentation::now_nanos();
+@@ -568,17 +582,32 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+         }
+       }
+ 
+-      const bool canPresent = currentTexture && currentView;
++      const bool canPresent = (currentTexture || hdrFrame) && currentView;
+ 
+       if (canPresent) {
+         wgpu::BindGroup presentBindGroup;
++        // LifeKing SDR picture settings: the frame goes into the picture pass's source first, and the
++        // F10 overlay is drawn after that pass, so it keeps its own colours.
++        wgpu::TextureView sceneView = currentView;
++        bool sdrGrade = false;
++        if (!hdrFrame && currentTexture) {
++          wgpu::TextureView gradeSource;
++          if (webgpu::hdr::sdr_grade_acquire(currentTexture.GetWidth(), currentTexture.GetHeight(), gradeSource)) {
++            sceneView = gradeSource;
++            sdrGrade = true;
++          }
++        }
+ 
+         if (rmlBindGroup && !rmlOverlay) {
+           presentBindGroup = rmlBindGroup;
+         } else {
+-          presentBindGroup = upscale_presentation(encoder, presentSource, viewport, metalfxEnabled);
++          // LifeKing cel shading, on the game picture at its render size (off: presentSource itself).
++          const auto celShaded = webgpu::cel::apply(encoder, presentSource, celScene);
++          // LifeKing SSAO and SMAA, after cel shading (lib/webgpu/aa.hpp; off: celShaded itself).
++          const auto celSource = webgpu::aa::apply(encoder, celShaded, presentSource, celScene);
++          presentBindGroup = upscale_presentation(encoder, celSource, viewport, metalfxEnabled);
+           if (!presentBindGroup) {
+-            const auto& resampledSource = webgpu::resample_present_source(encoder, viewport, presentSource);
++            const auto& resampledSource = webgpu::resample_present_source(encoder, viewport, celSource);
+             presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
+           }
+         }
+@@ -586,7 +615,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+         {
+           const std::array attachments{
+               wgpu::RenderPassColorAttachment{
+-                  .view = currentView,
++                  .view = sceneView,
+                   .loadOp = wgpu::LoadOp::Clear,
+                   .storeOp = wgpu::StoreOp::Store,
+               },
+@@ -625,6 +654,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+ 
+           pass.End();
+         }
++        if (sdrGrade) {
++          webgpu::hdr::sdr_grade_encode(encoder, currentView);
++        }
+ 
+         {
+           const std::array attachments{
+@@ -648,6 +680,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+           imgui::render(pass, imguiDrawData);
+           pass.End();
+         }
++        if (hdrFrame) {
++          webgpu::hdr::encode(encoder);
++        }
+       } else if (show) {
+         Log.info("Skipping present; window not presentable");
+       }
+@@ -677,7 +712,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+ 
+           if (window::is_presentable()) {
+             const uint64_t presentStart = gfx::presentation::now_nanos();
+-            status = g_surface.Present();
++            if (hdrFrame) {
++              status = webgpu::hdr::present(blockingPresent) ? wgpu::Status::Success : wgpu::Status::Error;
++            } else {
++              status = g_surface.Present();
++            }
+             surfaceWaitNanos += gfx::presentation::now_nanos() - presentStart;
+           }
+         }
+@@ -688,6 +727,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+         if (status) {
+           gfx::after_present();
+           gfx::presentation::record_present(false);
++          if (!hdrFrame) {
++            webgpu::hdr::poll_sdr();
++          }
++        } else if (hdrFrame) {
++          Log.warn("HDR present failed; reconfiguring");
++          window::push_custom_event(window::CustomEvent::RefreshSurface);
+         } else {
+           Log.warn("Surface present failed");
+           webgpu::release_surface();
+@@ -791,6 +836,21 @@ void end_frame() noexcept {
  } // namespace
  } // namespace aurora
  
@@ -254,10 +517,26 @@ index 0317ace..6ba5a2c 100644
  
  void AuroraReadbackDestroyStream(AuroraReadbackStream stream) { aurora::gfx::readback::destroy_stream(stream); }
 diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
-index fcbefaf..300105c 100644
+index fcbefaf..9c03672 100644
 --- a/lib/dolphin/gx/GXFrameBuffer.cpp
 +++ b/lib/dolphin/gx/GXFrameBuffer.cpp
-@@ -157,8 +157,23 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
+@@ -8,6 +8,7 @@
+ #include "../../window.hpp"
+ #include "../../webgpu/gpu.hpp"
+ #include "../../gx/texture.hpp"
++#include "../../gx/cel_scene.hpp"
+ #include "../vi/vi_internal.hpp"
+ 
+ #include <algorithm>
+@@ -144,6 +145,7 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
+   const auto clearColor = clear && g_gxState.colorUpdate;
+   const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
+   const auto clearDepth = clear && g_gxState.depthUpdate;
++  cel_scene::before_display_copy(rect, filter, static_cast<float>(rect.height) / std::max(src.height, 1));
+   gfx::resolve_pass_into(texture, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor, clear_depth_value(),
+                          GX_TF_RGBA8, g_gxState.pixelFmt,
+                          {
+@@ -157,8 +159,23 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
  
  void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
    const auto rect = map_logical_scissor(g_gxState.texCopySrc);
@@ -282,7 +561,11 @@ index fcbefaf..300105c 100644
    const auto copy = texture::resolve_copy_texture({
        .dest = dest,
        .width = dstWidth,
-@@ -182,11 +197,14 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
+@@ -179,15 +196,20 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
+                          static_cast<u64>(fbWidth) * fbHeight;
+   const bool persistent =
+       !is_depth_format(texCopyFmt) && (smallCopy || copy.consecutiveFrames < CopyWarmupFrames);
++  cel_scene::before_tex_copy();
    gfx::resolve_pass_into(copy.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
                           clear_depth_value(), texCopyFmt, g_gxState.pixelFmt,
                           {
@@ -296,8 +579,10 @@ index fcbefaf..300105c 100644
                               .persistent = persistent,
 +                             .blurSigma = blurPixels,
                           });
++  cel_scene::after_tex_copy(clearColor);
  }
  } // namespace aurora::gx
+ 
 diff --git a/lib/dolphin/pad/adapter.cpp b/lib/dolphin/pad/adapter.cpp
 index 87a48c4..fa8e7b5 100644
 --- a/lib/dolphin/pad/adapter.cpp
@@ -619,7 +904,7 @@ index ef8bd6d..c0cf264 100644
  void persist_controller_for_player(uint32_t player, const GameController* controller) noexcept;
  extern absl::flat_hash_map<Uint32, GameController> g_GameControllers;
 diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
-index bc295e2..f494620 100644
+index bc295e2..1fc899f 100644
 --- a/lib/gfx/encoding.cpp
 +++ b/lib/gfx/encoding.cpp
 @@ -276,7 +276,8 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
@@ -642,6 +927,15 @@ index bc295e2..f494620 100644
        tex_copy_conv::blit(cmd, convReq);
      } else {
        const webgpu::gpu_prof::Zone zone{cmd, "EFB copy"};
+@@ -495,7 +497,7 @@ bool bind_pipeline(PipelineRef ref, const wgpu::RenderPassEncoder& pass) {
+   if (!get_pipeline(ref, pipeline)) {
+     return false;
+   }
+-  AURORA_ASSERT(!pipeline.prepass, "Prepass pipelines require individual binding");
++  AURORA_ASSERT(!pipeline.prepass && !pipeline.postpass, "Prepass pipelines require individual binding");
+   bind_pipeline(pipeline.main, pass);
+   return true;
+ }
 diff --git a/lib/gfx/frame_packet.hpp b/lib/gfx/frame_packet.hpp
 index 64851aa..1bda2e2 100644
 --- a/lib/gfx/frame_packet.hpp
@@ -654,6 +948,23 @@ index 64851aa..1bda2e2 100644
    wgpu::Texture snapshotColorDst;
    wgpu::TextureView snapshotDepthDst;
    wgpu::Texture snapshotNormalDst;
+diff --git a/lib/gfx/pipeline_cache.hpp b/lib/gfx/pipeline_cache.hpp
+index ffc6477..7a70510 100644
+--- a/lib/gfx/pipeline_cache.hpp
++++ b/lib/gfx/pipeline_cache.hpp
+@@ -25,9 +25,11 @@ enum class ShaderType : uint8_t {
+ struct CompiledPipeline {
+   wgpu::RenderPipeline main;
+   wgpu::RenderPipeline prepass;
++  wgpu::RenderPipeline postpass;  // LifeKing cel shading: depth only, after main
+ 
+   [[nodiscard]] uint32_t pipeline_count() const {
+-    return static_cast<uint32_t>(static_cast<bool>(main)) + static_cast<uint32_t>(static_cast<bool>(prepass));
++    return static_cast<uint32_t>(static_cast<bool>(main)) + static_cast<uint32_t>(static_cast<bool>(prepass)) +
++           static_cast<uint32_t>(static_cast<bool>(postpass));
+   }
+ };
+ 
 diff --git a/lib/gfx/png_io.cpp b/lib/gfx/png_io.cpp
 index 9fb1379..b1d1a22 100644
 --- a/lib/gfx/png_io.cpp
@@ -723,7 +1034,7 @@ index f5550df..8eeeda4 100644
  
  void aurora_get_frame_interpolation_diagnostics(AuroraFrameInterpolationDiagnostics* diagnostics) {
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 6981e05..40df9d4 100644
+index 6981e05..153af1b 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
 @@ -491,6 +491,8 @@ void finish_current_offscreen() {
@@ -778,8 +1089,24 @@ index 6981e05..40df9d4 100644
  void begin_offscreen(uint32_t width, uint32_t height) {
    ZoneScoped;
    AURORA_ASSERT(width != 0 && height != 0, "begin_offscreen requires nonzero dimensions ({}x{})", width, height);
+@@ -1052,8 +1069,14 @@ bool create_pass(uint32_t width, uint32_t height) {
+ }
+ 
+ bool resolve_pass(const ResolveDesc& desc, ResolvedTargets& out) {
+-  out = {};
+   gx::fifo::drain();
++  return resolve_pass_recorded(desc, out);
++}
++
++// LifeKing cel shading (gx/cel_scene.cpp): the same, from inside the command processor, where the
++// draws before it are already recorded (a drain there would wait for itself).
++bool resolve_pass_recorded(const ResolveDesc& desc, ResolvedTargets& out) {
++  out = {};
+ 
+   if (!g_recorder.active() || g_recorder.currentRenderPass == UINT32_MAX) {
+     Log.warn("resolve_pass: called outside an active render pass");
 diff --git a/lib/gfx/recording.hpp b/lib/gfx/recording.hpp
-index f893138..d51491b 100644
+index f893138..f80767d 100644
 --- a/lib/gfx/recording.hpp
 +++ b/lib/gfx/recording.hpp
 @@ -72,6 +72,8 @@ void begin_color_pass(const ColorPassDescriptor& desc);
@@ -800,6 +1127,13 @@ index f893138..d51491b 100644
  };
  
  void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
+@@ -149,4 +153,6 @@ struct ReadbackCapture {
+ };
+ ReadbackCapture readback_capture() noexcept;
+ bool push_readback_op(std::shared_ptr<readback::Job> job, bool efbSource);
++// resolve_pass without the FIFO drain, for the command processor (LifeKing cel shading).
++bool resolve_pass_recorded(const ResolveDesc& desc, ResolvedTargets& out);
+ } // namespace aurora::gfx
 diff --git a/lib/gfx/resources.hpp b/lib/gfx/resources.hpp
 index 3fdc0ee..3a02eb1 100644
 --- a/lib/gfx/resources.hpp
@@ -1218,11 +1552,241 @@ index e99514d..730f6c0 100644
  bool has_replacement(const GXTexObj_& obj) noexcept;
  bool has_replacement(const GXTexObj_& obj, const GXTlutObj_& tlut) noexcept;
  std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
+diff --git a/lib/gx/cel_scene.cpp b/lib/gx/cel_scene.cpp
+new file mode 100644
+index 0000000..2010609
+--- /dev/null
++++ b/lib/gx/cel_scene.cpp
+@@ -0,0 +1,154 @@
++#include "cel_scene.hpp"
++
++#include "gx.hpp"
++#include "../gfx/recording.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <iterator>
++#include <mutex>
++
++namespace aurora::gx::cel_scene {
++namespace {
++std::atomic_bool g_celWanted = false;
++std::atomic_bool g_aoWanted = false;
++bool enabled() noexcept {
++  return g_celWanted.load(std::memory_order_relaxed) || g_aoWanted.load(std::memory_order_relaxed);
++}
++// The last perspective projection of this frame (for the SSAO pass).
++bool g_hasProjection = false;
++float g_projection[6] = {};
++float g_fog[4] = {};
++
++// Command processor state (one thread at a time; the game thread reads only the published copy).
++bool g_sawPerspective = false;  // 3D draws since the last snapshot / clear
++SceneFrame g_current;           // the last snapshot of this frame
++// Post-process chain (the title screen glow): the 3D scene is copied to a texture, the EFB is
++// cleared, and flat draws put the scene back with a glow (one flat draw after each copy). The
++// depth is kept from before the first copy; the colour is taken before the second flat draw
++// after the last copy (the first one puts the finished scene back).
++bool g_inCopyChain = false;
++int g_flatAfterCopy = 0;
++wgpu::TextureView g_chainDepth;
++
++std::mutex g_publishedMutex;
++SceneFrame g_published;
++
++void snapshot() noexcept {
++  g_sawPerspective = false;
++  gfx::ResolvedTargets targets;
++  if (!gfx::resolve_pass_recorded({.color = true, .depth = !g_inCopyChain}, targets) || !targets.color) {
++    g_current = {};
++    return;
++  }
++  g_current = SceneFrame{
++      .valid = true,
++      .color = targets.color,
++      .depth = g_inCopyChain ? g_chainDepth : targets.depth,
++      .width = targets.width,
++      .height = targets.height,
++  };
++  g_current.hasProjection = g_hasProjection;
++  std::copy(std::begin(g_projection), std::end(g_projection), std::begin(g_current.projection));
++  std::copy(std::begin(g_fog), std::end(g_fog), std::begin(g_current.fog));
++}
++
++void reset_chain() noexcept {
++  g_inCopyChain = false;
++  g_flatAfterCopy = 0;
++  g_chainDepth = {};
++}
++} // namespace
++
++void set_enabled(bool enabled) noexcept { g_celWanted.store(enabled, std::memory_order_relaxed); }
++void set_ao_enabled(bool enabled) noexcept { g_aoWanted.store(enabled, std::memory_order_relaxed); }
++bool cel_enabled() noexcept { return g_celWanted.load(std::memory_order_relaxed); }
++
++void before_draw() noexcept {
++  if (!enabled() || gfx::is_offscreen()) {
++    return;
++  }
++  if (g_gxState.projType != GX_ORTHOGRAPHIC) {
++    if (g_inCopyChain) {
++      // 3D again after copies (a reflection or a second scene): start over.
++      reset_chain();
++      g_current = {};
++    }
++    g_sawPerspective = true;
++    const auto& p = g_gxState.proj;
++    g_projection[0] = p.m0[0];
++    g_projection[1] = p.m0[2];
++    g_projection[2] = p.m1[1];
++    g_projection[3] = p.m1[2];
++    g_projection[4] = p.m2[2];
++    g_projection[5] = p.m2[3];
++    g_hasProjection = true;
++    if (g_gxState.fog.type != GX_FOG_NONE) {
++      g_fog[0] = static_cast<float>(g_gxState.fog.type);
++      g_fog[1] = g_gxState.fog.a;
++      g_fog[2] = g_gxState.fog.b;
++      g_fog[3] = g_gxState.fog.c;
++    }
++  } else if (g_sawPerspective) {
++    if (!g_inCopyChain) {
++      // First flat draw after the 3D scene: most likely the UI starts here.
++      snapshot();
++    } else if (++g_flatAfterCopy == 2) {
++      // The second flat draw after the last copy of the chain: the UI starts here.
++      snapshot();
++    }
++  }
++}
++
++void before_tex_copy() noexcept {
++  if (!enabled() || gfx::is_offscreen() || !g_sawPerspective) {
++    return;
++  }
++  if (!g_inCopyChain) {
++    // First copy after the 3D scene: keep its depth, the copies clear the EFB.
++    gfx::ResolvedTargets targets;
++    if (gfx::resolve_pass_recorded({.color = false, .depth = true}, targets)) {
++      g_chainDepth = targets.depth;
++    }
++    g_inCopyChain = true;
++  }
++  g_flatAfterCopy = 0;
++}
++
++void after_tex_copy(bool clearsColor) noexcept {
++  if (clearsColor && !g_inCopyChain) {
++    // The EFB starts again: what was seen before (a shadow, a reflection) is not the scene.
++    g_sawPerspective = false;
++    g_current = {};
++  }
++}
++
++void before_display_copy(const gfx::ClipRect& rect, const std::array<uint32_t, 3>& copyFilter,
++                         float copyFilterRowStride) noexcept {
++  if (enabled() && !gfx::is_offscreen() && g_sawPerspective) {
++    // The frame ends with 3D draws: the scene is all of it.
++    snapshot();
++  }
++  SceneFrame frame = enabled() ? g_current : SceneFrame{};
++  frame.rect = rect;
++  frame.copyFilter = copyFilter;
++  frame.copyFilterRowStride = copyFilterRowStride;
++  {
++    std::lock_guard lock(g_publishedMutex);
++    g_published = std::move(frame);
++  }
++  g_sawPerspective = false;
++  g_hasProjection = false;
++  std::fill(std::begin(g_fog), std::end(g_fog), 0.f);
++  g_current = {};
++  reset_chain();
++}
++
++SceneFrame take_published() noexcept {
++  std::lock_guard lock(g_publishedMutex);
++  SceneFrame frame = std::move(g_published);
++  g_published = {};
++  return frame;
++}
++
++} // namespace aurora::gx::cel_scene
+diff --git a/lib/gx/cel_scene.hpp b/lib/gx/cel_scene.hpp
+new file mode 100644
+index 0000000..d1ad83a
+--- /dev/null
++++ b/lib/gx/cel_scene.hpp
+@@ -0,0 +1,56 @@
++#pragma once
++
++// LifeKing cel shading: the 3D scene of a frame without the game's 2D UI on top of it.
++//
++// The game draws its UI with GX into the same EFB as the 3D scene, after it. While cel shading is
++// on, the EFB is snapshotted (colour and depth) when a flat (orthographic) draw follows 3D
++// (perspective) draws, and at the display copy when the frame ends with 3D draws. The last snapshot
++// before the display copy is the scene the cel shading pass (webgpu/cel.cpp) works on: its depth
++// gives the outlines, and where the shown picture differs from it, the UI was drawn there.
++
++#include "../gfx/types.hpp"
++
++#include <array>
++#include <cstdint>
++
++#include <webgpu/webgpu_cpp.h>
++
++namespace aurora::gx::cel_scene {
++
++struct SceneFrame {
++  bool valid = false;
++  wgpu::TextureView color;
++  wgpu::TextureView depth;  // R32Float, the raw (reversed) depth; null when unsupported
++  uint32_t width = 0;
++  uint32_t height = 0;
++  // The display copy: its source rectangle in pixels of the snapshot, and its vertical copy filter.
++  gfx::ClipRect rect{};
++  std::array<uint32_t, 3> copyFilter{0, 64, 0};
++  float copyFilterRowStride = 1.f;
++  // The last 3D projection before the snapshot (LifeKing SSAO, webgpu/aa.cpp): p00, p02, p11, p12,
++  // p22, p23 of the GX matrix. With reversed Z, raw depth = p22 + p23 / z_view.
++  bool hasProjection = false;
++  float projection[6] = {};
++  // The fog of the last 3D draw that had fog (GX: type, a, b, c; see gx/shader.cpp). Type 0 = none.
++  float fog[4] = {};
++};
++
++// Whether the snapshots are taken (cel shading on). Any thread.
++void set_enabled(bool enabled) noexcept;
++// Whether cel shading is on (gx.cpp: see-through 3D draws then also write depth). Any thread.
++bool cel_enabled() noexcept;
++// The same snapshots for the ambient occlusion pass (webgpu/aa.cpp). Any thread.
++void set_ao_enabled(bool enabled) noexcept;
++
++// Command processor: before each draw is recorded.
++void before_draw() noexcept;
++// Command processor: at an EFB copy to a texture (before and after it), and before the display copy.
++void before_tex_copy() noexcept;
++void after_tex_copy(bool clearsColor) noexcept;
++void before_display_copy(const gfx::ClipRect& rect, const std::array<uint32_t, 3>& copyFilter,
++                         float copyFilterRowStride) noexcept;
++
++// Game thread, at the end of a frame: the scene of the last display copy (then cleared).
++SceneFrame take_published() noexcept;
++
++} // namespace aurora::gx::cel_scene
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index 136ffb6..f965c5a 100644
+index 136ffb6..c88c694 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
-@@ -17,6 +17,8 @@
+@@ -2,6 +2,7 @@
+ 
+ #include "../gfx/recording.hpp"
+ #include "../internal.hpp"
++#include "cel_scene.hpp"
+ #include "dolphin/gd/GDGeometry.h"
+ #include "dolphin/gx/GXAurora.h"
+ #include "frame_interpolation.hpp"
+@@ -17,6 +18,8 @@
  #include <algorithm>
  #include <cmath>
  #include <cstdint>
@@ -1231,7 +1795,7 @@ index 136ffb6..f965c5a 100644
  #include <span>
  #include <vector>
  
-@@ -410,7 +412,7 @@ ProcessResult process(const u8* data, u32 size) noexcept {
+@@ -410,7 +413,7 @@ ProcessResult process(const u8* data, u32 size) noexcept {
    return {size, false};
  }
  
@@ -1240,7 +1804,7 @@ index 136ffb6..f965c5a 100644
    static int sLogged = 0;
    if (sLogged >= 64) {
      reader.skip(reader.remaining());
-@@ -434,11 +436,195 @@ static void handle_draw_overrun(size_t totalVtxBytes, ByteReader& reader) noexce
+@@ -434,11 +437,196 @@ static void handle_draw_overrun(size_t totalVtxBytes, ByteReader& reader) noexce
    Log.warn("draw vertex data overrun: need {} bytes at pos {}, have {}; skipping the rest of the buffer",
             totalVtxBytes, pos, reader.remaining());
    Log.warn("  hex dump around draw cmd (pos {}-{}):{}", dumpStart, dumpEnd - 1, hex);
@@ -1413,6 +1977,7 @@ index 136ffb6..f965c5a 100644
 +// uniform block of a flat draw always matches the draw itself. A path that skipped it would leave
 +// the answer of the draw before: a text drawn right after a fade would then come out stretched.
 +static void classify_ortho_draw(const u8* vertices, u16 vtxCount, u32 vtxStride, GXVtxFmt fmt) noexcept {
++  cel_scene::before_draw();  // LifeKing cel shading: snapshot of the 3D scene before the UI
 +  bool fillsWidth = false;
 +  bool clearOfCopies = false;
 +  if (g_gxState.projType == GX_ORTHOGRAPHIC && wide_frame_factor() > 1.f) {
@@ -1436,7 +2001,7 @@ index 136ffb6..f965c5a 100644
  static u16 usable_vertex_count(GXPrimitive prim, u16 vtxCount) noexcept {
    switch (prim) {
    case GX_QUADS:
-@@ -536,6 +722,27 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+@@ -536,6 +724,27 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
      }
    }
  
@@ -1464,7 +2029,7 @@ index 136ffb6..f965c5a 100644
    const bool interpolate = frame_interpolation_active() && state.projType == GX_PERSPECTIVE;
    const bool indexedMatrices = state.vtxDesc[GX_VA_PNMTXIDX] != GX_NONE;
    bool uniformValid = (state.dirty & DirtyUniform) == 0 && cache.uniformRange.size != 0;
-@@ -660,7 +867,7 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -660,7 +869,7 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
    u32 totalVtxBytes = vtxCount * vtxSize;
    if (totalVtxBytes > reader.remaining())
      UNLIKELY {
@@ -1473,7 +2038,7 @@ index 136ffb6..f965c5a 100644
        return;
      }
  
-@@ -680,6 +887,11 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -680,6 +889,11 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
      return;
    }
  
@@ -1485,7 +2050,7 @@ index 136ffb6..f965c5a 100644
    const bool cleanState = g_gxState.dirty == 0 && fmt == sDrawCache.lastDrawFmt && sDrawCache.lineMode == 0 &&
                            prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS;
    auto* lastDraw = cleanState ? gfx::get_last_draw_command<DrawData>() : nullptr;
-@@ -687,7 +899,6 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
+@@ -687,7 +901,6 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
                          u32(lastDraw->vtxCount) + vtxCount <= 0xffff;
  
    // Push raw vertex data to buffer. Merged draws must remain contiguous with the previous range.
@@ -1493,7 +2058,7 @@ index 136ffb6..f965c5a 100644
    gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), canMerge ? 0 : 4);
  
    // Try to merge with previous draw call
-@@ -920,8 +1131,59 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -920,8 +1133,59 @@ void handle_aurora(ByteReader& reader) noexcept {
    } else if (subCmd == GX_AURORA_BEGIN_OFFSCREEN) {
      const u32 width = reader.read<u32>();
      const u32 height = reader.read<u32>();
@@ -1553,7 +2118,7 @@ index 136ffb6..f965c5a 100644
      gfx::end_offscreen();
    } else if (subCmd == GX_AURORA_DESTROY_TEXOBJ) {
      evict_texture_object(reader.read<u32>());
-@@ -970,6 +1232,8 @@ void handle_aurora(ByteReader& reader) noexcept {
+@@ -970,6 +1234,8 @@ void handle_aurora(ByteReader& reader) noexcept {
      const auto vertexData = reader.take(totalVtxBytes);
      const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
      if (indexCount != 0) {
@@ -1667,18 +2232,20 @@ index 4f4c343..83cf24b 100644
  // Interpolated slot being encoded on this thread, or -1 for the native frame.
  extern thread_local int g_interpolationEncodeSlot;
 diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
-index e373bf0..2a1cd3d 100644
+index e373bf0..6b22758 100644
 --- a/lib/gx/gx.cpp
 +++ b/lib/gx/gx.cpp
-@@ -10,6 +10,7 @@
+@@ -10,7 +10,9 @@
  #include "../gfx/recording.hpp"
  #include "../gfx/resource_cache.hpp"
  #include "../gfx/texture.hpp"
 +#include "../gfx/texture_replacement.hpp"
  #include "gx_fmt.hpp"
++#include "cel_scene.hpp"
  
  #include <absl/container/flat_hash_map.h>
-@@ -42,6 +43,8 @@ wgpu::BindGroupLayout sTextureBindGroupLayout;
+ #include <tracy/Tracy.hpp>
+@@ -42,6 +44,8 @@ wgpu::BindGroupLayout sTextureBindGroupLayout;
  wgpu::PipelineLayout sPipelineLayout;
  
  std::atomic<int> sPendingViewportPolicy{-1};
@@ -1687,7 +2254,7 @@ index e373bf0..2a1cd3d 100644
  
  template <typename T>
  T round_away_from_zero(float value) noexcept {
-@@ -260,10 +263,89 @@ void update() noexcept {
+@@ -260,10 +264,89 @@ void update() noexcept {
      window::set_force_aspect_16_9(policy == AURORA_VIEWPORT_16_9);
      window::set_present_surface_fill(policy == AURORA_VIEWPORT_STRETCH);
    }
@@ -1778,7 +2345,7 @@ index e373bf0..2a1cd3d 100644
  }
  
  gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept {
-@@ -303,10 +385,18 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept
+@@ -303,10 +386,18 @@ gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept
    const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
    const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
  
@@ -1799,7 +2366,7 @@ index e373bf0..2a1cd3d 100644
  
    const auto mappedLeft = std::clamp(static_cast<int32_t>(std::floor(left)), 0, static_cast<int32_t>(targetWidth));
    const auto mappedTop = std::clamp(static_cast<int32_t>(std::floor(top)), 0, static_cast<int32_t>(targetHeight));
-@@ -433,7 +523,8 @@ void set_logical_viewport(const gfx::Viewport& viewport) noexcept {
+@@ -433,7 +524,8 @@ void set_logical_viewport(const gfx::Viewport& viewport) noexcept {
    }
    g_gxState.logicalViewport = viewport;
    set_render_viewport(mapped_render_viewport());
@@ -1809,7 +2376,7 @@ index e373bf0..2a1cd3d 100644
      set_render_scissor(mapped_render_scissor());
    }
  }
-@@ -460,6 +551,18 @@ void set_render_scissor(const gfx::ClipRect& scissor) noexcept {
+@@ -460,6 +552,18 @@ void set_render_scissor(const gfx::ClipRect& scissor) noexcept {
    gfx::set_scissor(scissor);
  }
  
@@ -1828,7 +2395,31 @@ index e373bf0..2a1cd3d 100644
  const gfx::TextureBind& get_texture(GXTexMapID id) noexcept { return g_gxState.textures[static_cast<size_t>(id)]; }
  
  wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout,
-@@ -680,7 +783,7 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -484,7 +588,8 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::Ren
+   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
+     colorTargets[i] = {
+         .format = layout.colorAttachments[i].format,
+-        .writeMask = layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal && writesDepth
++        .writeMask = layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal && writesDepth &&
++                             options.dstAlphaMode != DstAlphaMode::CelDepth
+                          ? wgpu::ColorWriteMask::All
+                          : wgpu::ColorWriteMask::None,
+     };
+@@ -669,6 +774,13 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+       .alphaUpdate = alphaUpdate,
+       .colorUpdate = g_gxState.colorUpdate,
+   };
++  // LifeKing cel shading: a see-through 3D draw (alpha blend, no depth write) gets a depth-only pass.
++  // Additive glows, the sky (no fog: clouds) and flat (UI) or offscreen draws are left alone.
++  config.celDepth = cel_scene::cel_enabled() && g_gxState.projType == GX_PERSPECTIVE &&
++                    g_gxState.blendMode == GX_BM_BLEND && g_gxState.blendFacSrc == GX_BL_SRCALPHA &&
++                    g_gxState.blendFacDst == GX_BL_INVSRCALPHA && g_gxState.depthCompare &&
++                    !g_gxState.depthUpdate && g_gxState.colorUpdate && config.shaderConfig.lineMode == 0 &&
++                    g_gxState.fog.type != GX_FOG_NONE && !gfx::is_offscreen();
+ }
+ 
+ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -680,7 +792,7 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
    }
  
    // Using C WGPU types instead of C++ wrappers to avoid destructor overhead
@@ -1837,7 +2428,7 @@ index e373bf0..2a1cd3d 100644
    for (u32 i = 0; i < MaxTextures; ++i) {
      const auto& tex = g_gxState.textures[i];
      WGPUBindGroupEntry& textureEntry = textureEntries[i * 2];
-@@ -695,6 +798,40 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -695,6 +807,40 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
        samplerEntry.sampler = sEmptySampler.Get();
      }
    }
@@ -1878,7 +2469,7 @@ index e373bf0..2a1cd3d 100644
    const WGPUBindGroupDescriptor textureBindGroupDescriptor{
        .label = {"GX Texture Bind Group", WGPU_STRLEN},
        .layout = sTextureBindGroupLayout.Get(),
-@@ -708,8 +845,8 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -708,8 +854,8 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
  
  void initialize() noexcept {
    {
@@ -1889,7 +2480,7 @@ index e373bf0..2a1cd3d 100644
        textureEntries[i * 2] = {
            .binding = i * 2,
            .visibility = wgpu::ShaderStage::Fragment,
-@@ -747,8 +884,8 @@ void initialize() noexcept {
+@@ -747,8 +893,8 @@ void initialize() noexcept {
      sEmptyTextureView = sEmptyTexture.CreateView();
    }
    {
@@ -1900,7 +2491,7 @@ index e373bf0..2a1cd3d 100644
        entries[i * 2] = {
            .binding = i * 2,
            .textureView = sEmptyTextureView,
-@@ -788,6 +925,7 @@ void shutdown() noexcept {
+@@ -788,6 +934,7 @@ void shutdown() noexcept {
    for (auto& item : g_gxState.textures) {
      item.ref.reset();
    }
@@ -1909,7 +2500,7 @@ index e373bf0..2a1cd3d 100644
    g_gxState.loadedTluts.fill({});
    texture::shutdown();
 diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
-index 02be26a..cdc202d 100644
+index 02be26a..61e824c 100644
 --- a/lib/gx/gx.hpp
 +++ b/lib/gx/gx.hpp
 @@ -305,6 +305,32 @@ inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
@@ -2031,7 +2622,16 @@ index 02be26a..cdc202d 100644
  void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept;
  void copy_disp(GXBool clear, u32 copyControl) noexcept;
  const gfx::TextureBind& get_texture(GXTexMapID id) noexcept;
-@@ -517,11 +601,12 @@ struct ShaderConfig {
+@@ -510,18 +594,20 @@ struct AttrConfig {
+   bool nbt3 = false; // GX_NRM_NBT3
+ };
+ 
+-enum class DstAlphaMode : u8 { None, Replace, DualSource };
++// CelDepth: LifeKing cel shading, a depth-only pass of a see-through 3D draw (see gx/pipeline.cpp).
++enum class DstAlphaMode : u8 { None, Replace, DualSource, CelDepth };
+ 
+ struct ShaderConfig {
+   u8 fogType = GX_FOG_NONE;
    u8 vtxStride = 0;
    u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
    u8 fogRangeEnabled : 1 = false;
@@ -2046,7 +2646,7 @@ index 02be26a..cdc202d 100644
    std::array<AttrConfig, MaxVtxAttr> attrs;
    std::array<TevSwap, MaxTevSwap> tevSwapTable;
    std::array<TevStage, MaxTevStages> tevStages;
-@@ -571,6 +656,9 @@ struct ShaderInfo {
+@@ -571,6 +657,9 @@ struct ShaderInfo {
    bool usesZTexture : 1 = false;
    bool lightingEnabled : 1 = false;
    u8 lineMode : 2 = 0;
@@ -2056,6 +2656,61 @@ index 02be26a..cdc202d 100644
  };
  struct BindGroupRanges {
    std::array<gfx::Range, MaxIndexAttr> vaRanges{};
+diff --git a/lib/gx/pipeline.cpp b/lib/gx/pipeline.cpp
+index 1217385..0dc3484 100644
+--- a/lib/gx/pipeline.cpp
++++ b/lib/gx/pipeline.cpp
+@@ -56,6 +56,15 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
+   if (!pipeline.main) {
+     return {};
+   }
++  if (config.celDepth != 0) {
++    const PipelineOptions depthOnly{
++        .dstAlphaMode = DstAlphaMode::CelDepth,
++        .colorUpdate = false,
++        .alphaUpdate = false,
++        .depthUpdate = true,
++    };
++    pipeline.postpass = create(depthOnly, "cel depth");
++  }
+   return pipeline;
+ }
+ 
+@@ -93,6 +102,10 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+   }
+   gfx::bind_pipeline(pipeline.main, pass);
+   draw();
++  if (pipeline.postpass) {
++    gfx::bind_pipeline(pipeline.postpass, pass);
++    draw();
++  }
+ }
+ 
+ } // namespace aurora::gx
+diff --git a/lib/gx/pipeline.hpp b/lib/gx/pipeline.hpp
+index e05f211..504cbef 100644
+--- a/lib/gx/pipeline.hpp
++++ b/lib/gx/pipeline.hpp
+@@ -19,7 +19,7 @@ struct DrawData {
+   uint32_t dstAlpha;
+ };
+ 
+-constexpr uint32_t GXPipelineConfigVersion = 14;
++constexpr uint32_t GXPipelineConfigVersion = 15;
+ struct PipelineConfig {
+   uint32_t version = GXPipelineConfigVersion;
+   uint32_t msaaSamples = 1; // deprecated
+@@ -34,6 +34,10 @@ struct PipelineConfig {
+   uint32_t polygonOffsetScaleBits;
+   uint32_t polygonOffsetClampBits;
+   bool depthCompare, depthUpdate, alphaUpdate, colorUpdate;
++  // LifeKing cel shading: a see-through 3D draw that writes no depth also gets a depth-only pass
++  // where it is mostly opaque, so the outlines see it (the faded top of a tower in the sky).
++  uint8_t celDepth;
++  uint8_t celPad[3];
+ };
+ static_assert(std::has_unique_object_representations_v<PipelineConfig>);
+ 
 diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
 index e709ab6..2fb5ea0 100644
 --- a/lib/gx/regs.cpp
@@ -2090,7 +2745,7 @@ index e709ab6..2fb5ea0 100644
  
  // TLUT load trigger (0x65)
 diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
-index 893d6a3..503ecc6 100644
+index 893d6a3..728f7ff 100644
 --- a/lib/gx/shader.cpp
 +++ b/lib/gx/shader.cpp
 @@ -1209,6 +1209,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
@@ -2162,6 +2817,18 @@ index 893d6a3..503ecc6 100644
  
    if (!prevColorNormalized && !prevAlphaNormalized) {
      fragmentFn += "\n    prev = tev_overflow_vec4f(prev);";
+@@ -1869,6 +1917,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+     fragmentFn += "\n    prev.a = 1.0;";
+   }
+ 
++  if (dstAlphaMode == DstAlphaMode::CelDepth) {
++    // Depth only where the see-through surface is mostly opaque.
++    fragmentFn += "\n    if (prev.a < 0.5) {\n        discard;\n    }";
++  }
++
+   if (dstAlphaMode == DstAlphaMode::Replace) {
+     // GX destination alpha is set via the blend constant
+     fragmentFn += "\n    prev.a = 1.0;";
 diff --git a/lib/gx/shader_info.cpp b/lib/gx/shader_info.cpp
 index f5df625..826274e 100644
 --- a/lib/gx/shader_info.cpp
@@ -2260,11 +2927,1761 @@ index 7647439..f536e04 100644
      }
    }
    if (!handle) {
+diff --git a/lib/webgpu/aa.cpp b/lib/webgpu/aa.cpp
+new file mode 100644
+index 0000000..06b91dc
+--- /dev/null
++++ b/lib/webgpu/aa.cpp
+@@ -0,0 +1,940 @@
++#include "aa.hpp"
++#include "cel.hpp"
++
++#include "../internal.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdlib>
++#include <mutex>
++#include <string_view>
++
++#include <webgpu/webgpu_cpp.h>
++
++namespace aurora::webgpu::aa {
++namespace {
++Module Log("aurora::aa");
++
++std::mutex g_settingsMutex;
++AuroraAaSettings g_settings{
++    .smaa = false,
++    .ssao = false,
++    .ssaoStrength = 0.6f,
++    .ssaoRadius = 1.f,
++    .ssaoSoftness = 0.5f,
++};
++
++constexpr wgpu::TextureFormat AoFormat = wgpu::TextureFormat::R8Unorm;
++constexpr wgpu::TextureFormat FitFormat = wgpu::TextureFormat::RGBA16Float;
++constexpr wgpu::TextureFormat DepthFormat = wgpu::TextureFormat::R32Float;
++
++// Scene pixels per occlusion pixel. With cel shading on (Liara: the two together cost too much),
++// the occlusion is worked out at about 1080 lines at most; otherwise at the scene's own size.
++uint32_t ao_scale(uint32_t sceneHeight) {
++  if (!cel::settings().enabled) {
++    return 1u;
++  }
++  return std::max(1u, (sceneHeight + 1079u) / 1080u);
++}
++
++// ---------------------------------------------------------------------------------------------
++// SSAO, pass 1: the occlusion of each pixel of the scene snapshot, from its depth alone.
++// The view position of a pixel comes from the game's own projection (GX, reversed Z):
++//   raw depth = p22 + p23 / z_view, ndc.x = (p00 x + p02 z) / -z, ndc.y = (p11 y + p12 z) / -z.
++// 12 samples in the hemisphere around the normal (from the depth of the neighbours), turned by a
++// 4x4 pattern; pass 2 blurs exactly that 4x4 block, so the pattern does not show.
++struct AoUniforms {
++  float proj0[4];  // p00, p02, p11, p12
++  float proj1[4];  // p22, p23, radius, scene pixels per occlusion pixel
++  float size[4];   // width, height, 1/width, 1/height
++  float fog[4];    // GX fog type (0 = none), a, b, c
++};
++static_assert(sizeof(AoUniforms) == 64);
++
++constexpr std::string_view kAoShader = R"(
++struct AoUniforms {
++    proj0: vec4<f32>,
++    proj1: vec4<f32>,
++    size: vec4<f32>,
++    fog: vec4<f32>,
++};
++
++@group(0) @binding(0) var<uniform> u: AoUniforms;
++// The depth at the occlusion's own size (pass 0), so the samples read a small texture.
++@group(0) @binding(1) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++// p: an occlusion pixel.
++fn raw_at(p: vec2<i32>) -> f32 {
++    let size = vec2<i32>(textureDimensions(depth_tex));
++    return textureLoad(depth_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).r;
++}
++
++// The cleared background (sky) has depth 0 with reversed Z; 1 is the near plane.
++fn is_surface(raw: f32) -> bool {
++    return raw > 0.000001 && raw < 0.999999;
++}
++
++fn view_z(raw: f32) -> f32 {
++    return u.proj1.y / (raw - u.proj1.x);
++}
++
++fn view_pos(p: vec2<i32>) -> vec3<f32> {
++    let z = view_z(raw_at(p));
++    let fp = (vec2<f32>(p) + 0.5) * u.proj1.w;  // in scene pixels
++    let ndc = vec2<f32>(fp.x * u.size.z * 2.0 - 1.0, 1.0 - fp.y * u.size.w * 2.0);
++    return vec3<f32>(-z * (ndc.x + u.proj0.y) / u.proj0.x, -z * (ndc.y + u.proj0.w) / u.proj0.z, z);
++}
++
++fn to_pixel(v: vec3<f32>) -> vec2<f32> {
++    let w = -v.z;
++    let nx = (u.proj0.x * v.x + u.proj0.y * v.z) / w;
++    let ny = (u.proj0.z * v.y + u.proj0.w * v.z) / w;
++    return vec2<f32>((nx * 0.5 + 0.5) * u.size.x, (0.5 - ny * 0.5) * u.size.y);
++}
++
++// How much of the game's fog covers a pixel (0 = none, 1 = only fog), as gx/shader.cpp computes it.
++fn fog_amount(raw: f32) -> f32 {
++    let kind = i32(u.fog.x + 0.5);
++    if (kind == 0) {
++        return 0.0;
++    }
++    let z_depth = 1.0 - raw;
++    var f = 0.0;
++    if ((kind & 8) != 0) {
++        f = clamp(u.fog.y * z_depth - u.fog.w, 0.0, 1.0);
++    } else {
++        f = clamp(u.fog.y / (u.fog.z - z_depth) - u.fog.w, 0.0, 1.0);
++    }
++    let base = kind & 7;
++    if (base == 4) {
++        return 1.0 - exp2(-8.0 * f);
++    }
++    if (base == 5) {
++        return 1.0 - exp2(-8.0 * f * f);
++    }
++    if (base == 6) {
++        return exp2(-8.0 * (1.0 - f));
++    }
++    if (base == 7) {
++        let g = 1.0 - f;
++        return exp2(-8.0 * g * g);
++    }
++    return f;
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    // The occlusion is worked out at a lower size than the scene (proj1.w scene pixels a pixel).
++    let p = vec2<i32>(floor(pos.xy));
++    let ps = p;
++    let raw = raw_at(p);
++    if (!is_surface(raw)) {
++        return vec4<f32>(1.0);
++    }
++    let P = view_pos(p);
++    if (!(P.z < 0.0)) {
++        return vec4<f32>(1.0);
++    }
++    // The normal: of the two neighbours on each axis, the one on the same surface (closer depth).
++    let pl = view_pos(p - vec2<i32>(1, 0));
++    let pr = view_pos(p + vec2<i32>(1, 0));
++    let pu = view_pos(p - vec2<i32>(0, 1));
++    let pd = view_pos(p + vec2<i32>(0, 1));
++    var dx = pr - P;
++    if (abs(P.z - pl.z) < abs(pr.z - P.z)) {
++        dx = P - pl;
++    }
++    var dy = pd - P;
++    if (abs(P.z - pu.z) < abs(pd.z - P.z)) {
++        dy = P - pu;
++    }
++    var n = cross(dx, dy);
++    if (dot(n, n) < 1e-20) {
++        return vec4<f32>(1.0);
++    }
++    n = normalize(n);
++    if (dot(n, -P) < 0.0) {
++        n = -n;
++    }
++
++    let index = f32((ps.x & 3) + (ps.y & 3) * 4);
++    let angle = index * 0.39269908 + 0.2;  // 16 turns of 2 pi / 16
++    var rnd = vec3<f32>(cos(angle), sin(angle), 0.0);
++    var t = rnd - n * dot(rnd, n);
++    if (dot(t, t) < 1e-4) {
++        rnd = vec3<f32>(0.0, cos(angle), sin(angle));
++        t = rnd - n * dot(rnd, n);
++    }
++    t = normalize(t);
++    let b = cross(n, t);
++
++    var kernel = array<vec3<f32>, 12>(
++        vec3<f32>(0.0420, 0.0000, 0.2012),
++        vec3<f32>(-0.0579, 0.0531, 0.2079),
++        vec3<f32>(0.0100, -0.1137, 0.2224),
++        vec3<f32>(0.0949, 0.1238, 0.2431),
++        vec3<f32>(-0.2044, -0.0361, 0.2679),
++        vec3<f32>(0.2285, -0.1453, 0.2944),
++        vec3<f32>(-0.0902, 0.3356, 0.3197),
++        vec3<f32>(-0.2024, -0.3898, 0.3402),
++        vec3<f32>(0.5139, 0.1877, 0.3510),
++        vec3<f32>(-0.6214, 0.2565, 0.3449),
++        vec3<f32>(0.3458, -0.7390, 0.3084),
++        vec3<f32>(0.2855, 0.9102, 0.3000));
++
++    let radius = u.proj1.z;
++    // Larger far away: the depth there has less precision. The small bends between the flat
++    // polygons of a face are smoothed by the blur passes.
++    let bias = 0.03 * radius + 0.002 * (-P.z);
++    var occlusion = 0.0;
++    for (var i = 0; i < 12; i++) {
++        let k = kernel[i];
++        let s = P + (t * k.x + b * k.y + n * k.z) * radius;
++        if (!(s.z < 0.0)) {
++            continue;
++        }
++        let sp = to_pixel(s);
++        if (sp.x < 0.0 || sp.y < 0.0 || sp.x >= u.size.x || sp.y >= u.size.y) {
++            continue;
++        }
++        let sraw = raw_at(vec2<i32>(floor(sp / u.proj1.w)));
++        if (!is_surface(sraw)) {
++            continue;
++        }
++        let sz = view_z(sraw);
++        // A surface in front of the sample hides it. One much nearer to the camera than this pixel
++        // (a character in front of the ground behind it) is another object: it does not count, so
++        // no dark halo goes around the characters.
++        let range = 1.0 - smoothstep(0.5 * radius, radius, sz - P.z);
++        occlusion += smoothstep(bias, 2.0 * bias, sz - s.z) * range;
++    }
++    // Squared: more contrast, so the blur does not wash it out.
++    let open_sky = 1.0 - occlusion / 12.0;
++    let ao = open_sky * open_sky;
++    // The game's fog is drawn over the surface: the occlusion fades with it.
++    let shown_ao = mix(ao, 1.0, fog_amount(raw));
++    return vec4<f32>(shown_ao, shown_ao, shown_ao, 1.0);
++}
++)";
++
++// ---------------------------------------------------------------------------------------------
++// SSAO, pass 0: the depth at the occlusion's size (one scene pixel in each block). The occlusion
++// and blur passes read it many times a pixel: a small texture keeps those reads in the cache.
++constexpr std::string_view kDepthShader = R"(
++@group(0) @binding(0) var<uniform> scale: vec4<f32>;
++@group(0) @binding(1) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<i32>(textureDimensions(depth_tex));
++    let p = vec2<i32>(floor((floor(pos.xy) + 0.5) * scale.x));
++    return vec4<f32>(textureLoad(depth_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).r, 0.0, 0.0, 1.0);
++}
++)";
++
++// ---------------------------------------------------------------------------------------------
++// SSAO, pass 2: on the shown picture. The occlusion is blurred over its 4x4 pattern (only across the
++// same surface), and applied only where the shown picture is still the 3D scene (not the UI).
++struct ComposeUniforms {
++  float outSize[2];
++  float sceneSize[2];
++  float rect[4];
++  float filter[4];  // copy filter taps, active
++  float params[4];  // strength, row stride, p22, p23
++  float blur[4];    // scene pixels per occlusion pixel, unused x3
++};
++static_assert(sizeof(ComposeUniforms) == 80);
++
++constexpr std::string_view kComposeShader = R"(
++struct ComposeUniforms {
++    out_size: vec2<f32>,
++    scene_size: vec2<f32>,
++    rect: vec4<f32>,
++    copy_filter: vec4<f32>,
++    params: vec4<f32>,
++    blur: vec4<f32>,
++};
++
++@group(0) @binding(0) var<uniform> u: ComposeUniforms;
++@group(0) @binding(1) var shown_tex: texture_2d<f32>;
++@group(0) @binding(2) var original_tex: texture_2d<f32>;
++@group(0) @binding(3) var scene_tex: texture_2d<f32>;
++@group(0) @binding(4) var ao_tex: texture_2d<f32>;
++@group(0) @binding(5) var depth_tex: texture_2d<f32>;
++@group(0) @binding(6) var fit_tex: texture_2d<f32>;
++@group(0) @binding(7) var small_depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn load_rgba(t: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
++    let size = vec2<i32>(textureDimensions(t));
++    return textureLoad(t, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0);
++}
++
++fn load_scene(p: vec2<f32>) -> vec3<f32> {
++    return load_rgba(scene_tex, p).rgb;
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++}
++
++fn view_dist(raw: f32) -> f32 {
++    return abs(u.params.w / (raw - u.params.z));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let fp = pos.xy;
++    let shown = load_rgba(shown_tex, fp);
++    let sp = u.rect.xy + fp / u.out_size * u.rect.zw;
++
++    // Keep the UI: where the display copy differs from the scene snapshot, the UI was drawn on top.
++    var scene = load_scene(sp);
++    if (u.copy_filter.w > 0.5) {
++        let prev = load_scene(sp - vec2<f32>(0.0, u.params.y));
++        let next = load_scene(sp + vec2<f32>(0.0, u.params.y));
++        scene = clamp((prev * u.copy_filter.x + scene * u.copy_filter.y + next * u.copy_filter.z) / 64.0,
++                      vec3<f32>(0.0), vec3<f32>(1.0));
++    }
++    // A fade: original = scene * k + b, fitted once a frame by the fit pass (fit_tex).
++    let fit = textureLoad(fit_tex, vec2<i32>(0, 0), 0);
++    var k = fit.x;
++    var b = fit.yzw;
++    let plain = k > 0.985 && max(max(abs(b.r), abs(b.g)), abs(b.b)) < 0.015;
++    if (plain) {
++        k = 1.0;
++        b = vec3<f32>(0.0);
++    }
++    if (k < 0.02) {
++        return shown;  // all of the scene is faded out
++    }
++    // Keep the UI: where the display copy differs from the (faded) scene, the UI was drawn on top.
++    let original = load_rgba(original_tex, fp).rgb;
++    let diff = abs(original - clamp(scene * k + b, vec3<f32>(0.0), vec3<f32>(1.0)));
++    // Soft: the game's own glow passes after the 3D scene (title screen) also change the picture a
++    // little. A hard cut there left patches with and without occlusion (Liara: lines behind the
++    // legs). Text and logos differ much more.
++    let ui = smoothstep(0.1, 0.3, max(max(diff.r, diff.g), diff.b));
++    if (ui >= 1.0) {
++        return shown;
++    }
++
++    let c = vec2<i32>(floor(sp));
++    let craw = load_rgba(depth_tex, vec2<f32>(c)).r;
++    if (craw <= 0.000001) {
++        return shown;
++    }
++    // The occlusion is already blurred (passes 1b and 1c), at a lower size: the 4 nearest of its
++    // pixels, bilinear, each only if it lies on the same surface (no halo at the edges).
++    let scale = u.blur.x;
++    let cd = view_dist(craw);
++    let fs = sp / scale - 0.5;
++    let base = floor(fs);
++    let fr = fs - base;
++    var sum = 0.0;
++    var weights = 0.0;
++    for (var i = 0; i < 4; i++) {
++        let o = vec2<f32>(f32(i % 2), f32(i / 2));
++        let qs = base + o;
++        let d = view_dist(load_rgba(small_depth_tex, qs + 0.5).r);
++        let same = select(0.0, 1.0, abs(d - cd) < 0.05 * cd + 0.01);
++        let wb = mix(1.0 - fr.x, fr.x, o.x) * mix(1.0 - fr.y, fr.y, o.y);
++        let w = same * max(wb, 0.001);
++        sum += load_rgba(ao_tex, qs + 0.5).r * w;
++        weights += w;
++    }
++    let ao = select(load_rgba(ao_tex, sp / scale).r, sum / weights, weights > 0.0);
++    let amount = (1.0 - ao) * u.params.x * (1.0 - ui);
++    if (u.blur.y > 0.5) {
++        return vec4<f32>(vec3<f32>(1.0 - amount), 1.0);  // AURORA_SSAO_DEBUG: the darkening alone
++    }
++    if (plain) {
++        return vec4<f32>(shown.rgb * (1.0 - amount), shown.a);
++    }
++    // In a fade, only the scene part of the pixel is darkened: (scene * ao) * k + b.
++    return vec4<f32>(max(shown.rgb - scene * k * amount, vec3<f32>(0.0)), shown.a);
++}
++)";
++
++
++// ---------------------------------------------------------------------------------------------
++// SSAO, pass 2a: the fade of this frame, once (1x1 target): original = scene * k + b, fitted on 16
++// points of the picture (the UI only covers a few of them). Output (k, b).
++constexpr std::string_view kFitShader = R"(
++struct ComposeUniforms {
++    out_size: vec2<f32>,
++    scene_size: vec2<f32>,
++    rect: vec4<f32>,
++    copy_filter: vec4<f32>,
++    params: vec4<f32>,
++    blur: vec4<f32>,
++};
++
++@group(0) @binding(0) var<uniform> u: ComposeUniforms;
++@group(0) @binding(1) var original_tex: texture_2d<f32>;
++@group(0) @binding(2) var scene_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn load_rgba(t: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
++    let size = vec2<i32>(textureDimensions(t));
++    return textureLoad(t, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0);
++}
++
++fn load_scene(p: vec2<f32>) -> vec3<f32> {
++    return load_rgba(scene_tex, p).rgb;
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    var k = 1.0;
++    var b = vec3<f32>(0.0);
++    for (var fit_pass = 0; fit_pass < 2; fit_pass++) {
++        var n = 0.0;
++        var ss = vec3<f32>(0.0);
++        var sh = vec3<f32>(0.0);
++        var sss = 0.0;
++        var ssh = 0.0;
++        for (var i = 0; i < 16; i++) {
++            let q = (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) * 0.25 * u.out_size;
++            let s = load_scene(u.rect.xy + q / u.out_size * u.rect.zw);
++            let h = load_rgba(original_tex, q).rgb;
++            var keep = true;
++            if (fit_pass == 1) {
++                let r = abs(h - (s * k + b));
++                keep = max(max(r.r, r.g), r.b) < 0.06;
++            }
++            if (keep) {
++                n += 1.0;
++                ss += s;
++                sh += h;
++                sss += luma(s) * luma(s);
++                ssh += luma(s) * luma(h);
++            }
++        }
++        if (n < 6.0) {
++            k = 1.0;
++            b = vec3<f32>(0.0);
++            break;
++        }
++        let ms = ss / n;
++        let mh = sh / n;
++        let var_s = sss / n - luma(ms) * luma(ms);
++        if (var_s > 0.0004) {
++            k = clamp((ssh / n - luma(ms) * luma(mh)) / var_s, 0.0, 1.0);
++        } else {
++            k = 1.0;
++        }
++        b = mh - ms * k;
++    }
++    return vec4<f32>(k, b);
++}
++)";
++
++// ---------------------------------------------------------------------------------------------
++// SSAO, passes 1b and 1c: a separable blur of the occlusion (across, then down), only across the
++// same surface. Its size is fixed in the world (softness), so it is wide on a close face and narrow
++// far away; 13 taps per direction at the lower size, 25 at full size, keep it smooth.
++struct BlurUniforms {
++  float dir[4];    // x, y step direction, maximum radius in pixels, radius * distance (softness)
++  float depth[4];  // p22, p23, scene pixels per occlusion pixel, taps on each side
++};
++static_assert(sizeof(BlurUniforms) == 32);
++
++constexpr std::string_view kBlurShader = R"(
++struct BlurUniforms {
++    dir: vec4<f32>,
++    depth: vec4<f32>,
++};
++
++@group(0) @binding(0) var<uniform> u: BlurUniforms;
++@group(0) @binding(1) var ao_tex: texture_2d<f32>;
++@group(0) @binding(2) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn load_r(t: texture_2d<f32>, p: vec2<f32>) -> f32 {
++    let size = vec2<i32>(textureDimensions(t));
++    return textureLoad(t, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0).r;
++}
++
++fn view_dist(raw: f32) -> f32 {
++    return abs(u.depth.y / (raw - u.depth.x));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let p = floor(pos.xy) + 0.5;
++    let craw = load_r(depth_tex, p * u.depth.z);
++    let center = load_r(ao_tex, p);
++    if (craw <= 0.000001) {
++        return vec4<f32>(center, center, center, 1.0);
++    }
++    let cd = view_dist(craw);
++    // At least 4 pixels (sigma 2), so the 4x4 pattern of the occlusion pass does not show as
++    // streaks, even with a low softness (Liara: dark lines behind the legs at softness 7 %).
++    let radius = clamp(u.dir.w / max(cd, 1e-4), 4.0, max(5.0, u.dir.z));
++    let taps = i32(u.depth.w);
++    let stride = radius / f32(taps);
++    let sigma = radius * 0.5;
++    var sum = 0.0;
++    var weights = 0.0;
++    for (var i = -taps; i <= taps; i++) {
++        let t = f32(i) * stride;
++        let q = p + u.dir.xy * t;
++        let d = view_dist(load_r(depth_tex, q * u.depth.z));
++        let same = select(0.0, 1.0, abs(d - cd) < 0.05 * cd + 0.01);
++        let w = same * exp(-0.5 * (t / sigma) * (t / sigma));
++        sum += load_r(ao_tex, q) * w;
++        weights += w;
++    }
++    let ao = select(center, sum / weights, weights > 0.0);
++    return vec4<f32>(ao, ao, ao, 1.0);
++}
++)";
++
++struct State {
++  wgpu::BindGroupLayout fitLayout;
++  wgpu::RenderPipeline fitPipeline;
++  wgpu::Texture fitTexture;
++  wgpu::TextureView fitView;
++  wgpu::BindGroupLayout blurLayout;
++  wgpu::RenderPipeline blurPipeline;
++  wgpu::Buffer blurUniformsX;
++  wgpu::Buffer blurUniformsY;
++  wgpu::Texture blurTexture;
++  wgpu::TextureView blurView;
++  wgpu::BindGroupLayout depthLayout;
++  wgpu::RenderPipeline depthPipeline;
++  wgpu::Buffer depthUniforms;
++  wgpu::Texture depthTexture;
++  wgpu::TextureView depthView;
++  wgpu::BindGroupLayout aoLayout;
++  wgpu::RenderPipeline aoPipeline;
++  wgpu::Buffer aoUniforms;
++  wgpu::BindGroupLayout composeLayout;
++  wgpu::RenderPipeline composePipeline;
++  wgpu::TextureFormat composeFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer composeUniforms;
++  wgpu::Texture aoTexture;
++  wgpu::TextureView aoView;
++  uint32_t aoWidth = 0;
++  uint32_t aoHeight = 0;
++  TextureWithSampler output;
++  bool loggedSsao = false;
++};
++State g_state;
++
++wgpu::BindGroupLayoutEntry texture_entry(uint32_t binding) {
++  return wgpu::BindGroupLayoutEntry{
++      .binding = binding,
++      .visibility = wgpu::ShaderStage::Fragment,
++      .texture =
++          wgpu::TextureBindingLayout{
++              .sampleType = wgpu::TextureSampleType::UnfilterableFloat,
++              .viewDimension = wgpu::TextureViewDimension::e2D,
++          },
++  };
++}
++
++wgpu::BindGroupLayoutEntry uniform_entry() {
++  return wgpu::BindGroupLayoutEntry{
++      .binding = 0,
++      .visibility = wgpu::ShaderStage::Fragment,
++      .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
++  };
++}
++
++wgpu::RenderPipeline make_pipeline(const char* label, std::string_view code, const wgpu::BindGroupLayout& layout,
++                                   wgpu::TextureFormat format) {
++  wgpu::ShaderSourceWGSL source{};
++  source.code = code;
++  const wgpu::ShaderModuleDescriptor moduleDescriptor{.nextInChain = &source, .label = label};
++  const auto module = g_device.CreateShaderModule(&moduleDescriptor);
++  const wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor{
++      .bindGroupLayoutCount = 1,
++      .bindGroupLayouts = &layout,
++  };
++  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDescriptor);
++  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All}};
++  const wgpu::FragmentState fragment{
++      .module = module,
++      .entryPoint = "fs_main",
++      .targetCount = targets.size(),
++      .targets = targets.data(),
++  };
++  const wgpu::RenderPipelineDescriptor descriptor{
++      .label = label,
++      .layout = pipelineLayout,
++      .vertex = wgpu::VertexState{.module = module, .entryPoint = "vs_main"},
++      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
++      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
++      .fragment = &fragment,
++  };
++  return g_device.CreateRenderPipeline(&descriptor);
++}
++
++wgpu::Buffer make_uniforms(const char* label, uint64_t size) {
++  const wgpu::BufferDescriptor descriptor{
++      .label = label,
++      .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
++      .size = size,
++  };
++  return g_device.CreateBuffer(&descriptor);
++}
++
++void ensure_ssao(wgpu::TextureFormat format) {
++  auto& s = g_state;
++  if (!s.aoLayout) {
++    const std::array entries{uniform_entry(), texture_entry(1)};
++    const wgpu::BindGroupLayoutDescriptor descriptor{
++        .label = "SSAO layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.aoLayout = g_device.CreateBindGroupLayout(&descriptor);
++    s.aoPipeline = make_pipeline("SSAO pipeline", kAoShader, s.aoLayout, AoFormat);
++    s.aoUniforms = make_uniforms("SSAO uniforms", sizeof(AoUniforms));
++  }
++  if (!s.depthLayout) {
++    const std::array entries{uniform_entry(), texture_entry(1)};
++    const wgpu::BindGroupLayoutDescriptor descriptor{
++        .label = "SSAO small depth layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.depthLayout = g_device.CreateBindGroupLayout(&descriptor);
++    s.depthPipeline = make_pipeline("SSAO small depth pipeline", kDepthShader, s.depthLayout, DepthFormat);
++    s.depthUniforms = make_uniforms("SSAO small depth uniforms", 16);
++  }
++  if (!s.fitLayout) {
++    const std::array entries{uniform_entry(), texture_entry(1), texture_entry(2)};
++    const wgpu::BindGroupLayoutDescriptor descriptor{
++        .label = "SSAO fade fit layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.fitLayout = g_device.CreateBindGroupLayout(&descriptor);
++    s.fitPipeline = make_pipeline("SSAO fade fit pipeline", kFitShader, s.fitLayout, FitFormat);
++    const wgpu::TextureDescriptor textureDescriptor{
++        .label = "SSAO fade fit",
++        .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
++        .dimension = wgpu::TextureDimension::e2D,
++        .size = {1, 1, 1},
++        .format = FitFormat,
++        .mipLevelCount = 1,
++        .sampleCount = 1,
++    };
++    s.fitTexture = g_device.CreateTexture(&textureDescriptor);
++    s.fitView = s.fitTexture.CreateView();
++  }
++  if (!s.blurLayout) {
++    const std::array entries{uniform_entry(), texture_entry(1), texture_entry(2)};
++    const wgpu::BindGroupLayoutDescriptor descriptor{
++        .label = "SSAO blur layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.blurLayout = g_device.CreateBindGroupLayout(&descriptor);
++    s.blurPipeline = make_pipeline("SSAO blur pipeline", kBlurShader, s.blurLayout, AoFormat);
++    s.blurUniformsX = make_uniforms("SSAO blur uniforms (across)", sizeof(BlurUniforms));
++    s.blurUniformsY = make_uniforms("SSAO blur uniforms (down)", sizeof(BlurUniforms));
++  }
++  if (!s.composeLayout) {
++    const std::array entries{uniform_entry(),  texture_entry(1), texture_entry(2), texture_entry(3),
++                             texture_entry(4), texture_entry(5), texture_entry(6), texture_entry(7)};
++    const wgpu::BindGroupLayoutDescriptor descriptor{
++        .label = "SSAO compose layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.composeLayout = g_device.CreateBindGroupLayout(&descriptor);
++    s.composeUniforms = make_uniforms("SSAO compose uniforms", sizeof(ComposeUniforms));
++  }
++  if (!s.composePipeline || s.composeFormat != format) {
++    s.composePipeline = make_pipeline("SSAO compose pipeline", kComposeShader, s.composeLayout, format);
++    s.composeFormat = format;
++  }
++}
++
++void ensure_ao_texture(uint32_t width, uint32_t height) {
++  auto& s = g_state;
++  if (s.aoTexture && s.aoWidth == width && s.aoHeight == height) {
++    return;
++  }
++  const wgpu::TextureDescriptor descriptor{
++      .label = "SSAO occlusion",
++      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
++      .dimension = wgpu::TextureDimension::e2D,
++      .size = {width, height, 1},
++      .format = AoFormat,
++      .mipLevelCount = 1,
++      .sampleCount = 1,
++  };
++  s.aoTexture = g_device.CreateTexture(&descriptor);
++  s.aoView = s.aoTexture.CreateView();
++  s.blurTexture = g_device.CreateTexture(&descriptor);
++  s.blurView = s.blurTexture.CreateView();
++  wgpu::TextureDescriptor depthDescriptor = descriptor;
++  depthDescriptor.label = "SSAO small depth";
++  depthDescriptor.format = DepthFormat;
++  s.depthTexture = g_device.CreateTexture(&depthDescriptor);
++  s.depthView = s.depthTexture.CreateView();
++  s.aoWidth = width;
++  s.aoHeight = height;
++}
++
++void draw_fullscreen(const wgpu::CommandEncoder& encoder, const char* label, const wgpu::TextureView& target,
++                     const wgpu::RenderPipeline& pipeline, const wgpu::BindGroup& bindGroup) {
++  const std::array attachments{
++      wgpu::RenderPassColorAttachment{
++          .view = target,
++          .loadOp = wgpu::LoadOp::Clear,
++          .storeOp = wgpu::StoreOp::Store,
++      },
++  };
++  const wgpu::RenderPassDescriptor descriptor{
++      .label = label,
++      .colorAttachmentCount = attachments.size(),
++      .colorAttachments = attachments.data(),
++  };
++  const auto pass = encoder.BeginRenderPass(&descriptor);
++  pass.SetPipeline(pipeline);
++  pass.SetBindGroup(0, bindGroup, 0, nullptr);
++  pass.Draw(3);
++  pass.End();
++}
++
++bool ssao_debug() {
++  static const bool debug = [] {
++    const char* value = std::getenv("AURORA_SSAO_DEBUG");
++    return value != nullptr && value[0] == '1';
++  }();
++  return debug;
++}
++
++TextureWithSampler apply_ssao(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                              const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                              const AuroraAaSettings& current) {
++  if (!scene.valid || !scene.color || !scene.depth || !scene.hasProjection || scene.width == 0 ||
++      scene.height == 0 || current.ssaoStrength <= 0.f) {
++    return shown;
++  }
++  const float* pr = scene.projection;
++  if (!std::isfinite(pr[0]) || !std::isfinite(pr[2]) || std::fabs(pr[0]) < 1e-6f || std::fabs(pr[2]) < 1e-6f ||
++      std::fabs(pr[5]) < 1e-9f) {
++    return shown;
++  }
++  auto& s = g_state;
++  ensure_ssao(shown.format);
++  const uint32_t scale = ao_scale(scene.height);
++  const uint32_t aoWidth = (scene.width + scale - 1) / scale;
++  const uint32_t aoHeight = (scene.height + scale - 1) / scale;
++  ensure_ao_texture(aoWidth, aoHeight);
++  if (!s.output.texture || s.output.size.width != shown.size.width || s.output.size.height != shown.size.height ||
++      s.output.format != shown.format) {
++    s.output = create_render_texture(shown.size.width, shown.size.height, false);
++  }
++  if (!s.loggedSsao) {
++    s.loggedSsao = true;
++    Log.info("SSAO on: picture {}x{}, scene {}x{}, occlusion {}x{}, projection {} {} {} {} {} {}", shown.size.width,
++             shown.size.height, scene.width, scene.height, aoWidth, aoHeight, pr[0], pr[1], pr[2], pr[3], pr[4],
++             pr[5]);
++  }
++
++  const AoUniforms aoUniforms{
++      .proj0 = {pr[0], pr[1], pr[2], pr[3]},
++      .proj1 = {pr[4], pr[5], current.ssaoRadius, static_cast<float>(scale)},
++      .size = {static_cast<float>(scene.width), static_cast<float>(scene.height), 1.f / static_cast<float>(scene.width),
++               1.f / static_cast<float>(scene.height)},
++      .fog = {scene.fog[0], scene.fog[1], scene.fog[2], scene.fog[3]},
++  };
++  g_queue.WriteBuffer(s.aoUniforms, 0, &aoUniforms, sizeof(aoUniforms));
++  // At full size the scene's own depth is used as it is.
++  wgpu::TextureView smallDepth = scene.depth;
++  if (scale > 1) {
++    const std::array<float, 4> depthUniforms{static_cast<float>(scale), 0.f, 0.f, 0.f};
++    g_queue.WriteBuffer(s.depthUniforms, 0, depthUniforms.data(), sizeof(depthUniforms));
++    const std::array entries{
++        wgpu::BindGroupEntry{.binding = 0, .buffer = s.depthUniforms, .size = 16},
++        wgpu::BindGroupEntry{.binding = 1, .textureView = scene.depth},
++    };
++    const wgpu::BindGroupDescriptor descriptor{
++        .label = "SSAO small depth bind group",
++        .layout = s.depthLayout,
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    draw_fullscreen(encoder, "SSAO small depth pass", s.depthView, s.depthPipeline,
++                    g_device.CreateBindGroup(&descriptor));
++    smallDepth = s.depthView;
++  }
++  {
++    const std::array entries{
++        wgpu::BindGroupEntry{.binding = 0, .buffer = s.aoUniforms, .size = sizeof(AoUniforms)},
++        wgpu::BindGroupEntry{.binding = 1, .textureView = smallDepth},
++    };
++    const wgpu::BindGroupDescriptor descriptor{
++        .label = "SSAO bind group",
++        .layout = s.aoLayout,
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    draw_fullscreen(encoder, "SSAO pass", s.aoView, s.aoPipeline, g_device.CreateBindGroup(&descriptor));
++  }
++  {
++    // Softness 1 = a blur of 0.15 world units: pixels = 0.15 * p11 * height / 2 / distance.
++    // In occlusion pixels (the lower size).
++    const float blurK =
++        std::max(current.ssaoSoftness, 0.f) * 0.15f * std::fabs(pr[2]) * 0.5f * static_cast<float>(aoHeight);
++    const float maxRadius = static_cast<float>(aoHeight) * 0.03f;
++    // 6 taps a side at the lower size, 12 at full size (fewer leave lines on wide blurs).
++    const float taps = scale > 1 ? 6.f : 12.f;
++    // The blur reads the small depth: one depth pixel per occlusion pixel.
++    const BlurUniforms across{.dir = {1.f, 0.f, maxRadius, blurK}, .depth = {pr[4], pr[5], 1.f, taps}};
++    const BlurUniforms down{.dir = {0.f, 1.f, maxRadius, blurK}, .depth = {pr[4], pr[5], 1.f, taps}};
++    g_queue.WriteBuffer(s.blurUniformsX, 0, &across, sizeof(across));
++    g_queue.WriteBuffer(s.blurUniformsY, 0, &down, sizeof(down));
++    const auto blur = [&](const wgpu::Buffer& uniforms, const wgpu::TextureView& in, const wgpu::TextureView& out,
++                          const char* label) {
++      const std::array entries{
++          wgpu::BindGroupEntry{.binding = 0, .buffer = uniforms, .size = sizeof(BlurUniforms)},
++          wgpu::BindGroupEntry{.binding = 1, .textureView = in},
++          wgpu::BindGroupEntry{.binding = 2, .textureView = smallDepth},
++      };
++      const wgpu::BindGroupDescriptor descriptor{
++          .label = label,
++          .layout = s.blurLayout,
++          .entryCount = entries.size(),
++          .entries = entries.data(),
++      };
++      draw_fullscreen(encoder, label, out, s.blurPipeline, g_device.CreateBindGroup(&descriptor));
++    };
++    blur(s.blurUniformsX, s.aoView, s.blurView, "SSAO blur across");
++    blur(s.blurUniformsY, s.blurView, s.aoView, "SSAO blur down");
++  }
++
++  const bool filterActive = scene.copyFilter[0] != 0 || scene.copyFilter[1] != 64 || scene.copyFilter[2] != 0;
++  const ComposeUniforms composeUniforms{
++      .outSize = {static_cast<float>(shown.size.width), static_cast<float>(shown.size.height)},
++      .sceneSize = {static_cast<float>(scene.width), static_cast<float>(scene.height)},
++      .rect = {static_cast<float>(scene.rect.x), static_cast<float>(scene.rect.y),
++               static_cast<float>(scene.rect.width > 0 ? scene.rect.width : shown.size.width),
++               static_cast<float>(scene.rect.height > 0 ? scene.rect.height : shown.size.height)},
++      .filter = {static_cast<float>(scene.copyFilter[0]), static_cast<float>(scene.copyFilter[1]),
++                 static_cast<float>(scene.copyFilter[2]), filterActive ? 1.f : 0.f},
++      .params = {current.ssaoStrength, std::max(scene.copyFilterRowStride, 1.f), pr[4], pr[5]},
++      .blur = {static_cast<float>(scale), ssao_debug() ? 1.f : 0.f, 0.f, 0.f},
++  };
++  g_queue.WriteBuffer(s.composeUniforms, 0, &composeUniforms, sizeof(composeUniforms));
++  {
++    const std::array entries{
++        wgpu::BindGroupEntry{.binding = 0, .buffer = s.composeUniforms, .size = sizeof(ComposeUniforms)},
++        wgpu::BindGroupEntry{.binding = 1, .textureView = original.view},
++        wgpu::BindGroupEntry{.binding = 2, .textureView = scene.color},
++    };
++    const wgpu::BindGroupDescriptor descriptor{
++        .label = "SSAO fade fit bind group",
++        .layout = s.fitLayout,
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    draw_fullscreen(encoder, "SSAO fade fit pass", s.fitView, s.fitPipeline, g_device.CreateBindGroup(&descriptor));
++  }
++  {
++    const std::array entries{
++        wgpu::BindGroupEntry{.binding = 0, .buffer = s.composeUniforms, .size = sizeof(ComposeUniforms)},
++        wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++        wgpu::BindGroupEntry{.binding = 2, .textureView = original.view},
++        wgpu::BindGroupEntry{.binding = 3, .textureView = scene.color},
++        wgpu::BindGroupEntry{.binding = 4, .textureView = s.aoView},
++        wgpu::BindGroupEntry{.binding = 5, .textureView = scene.depth},
++        wgpu::BindGroupEntry{.binding = 6, .textureView = s.fitView},
++        wgpu::BindGroupEntry{.binding = 7, .textureView = smallDepth},
++    };
++    const wgpu::BindGroupDescriptor descriptor{
++        .label = "SSAO compose bind group",
++        .layout = s.composeLayout,
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    draw_fullscreen(encoder, "SSAO compose pass", s.output.view, s.composePipeline,
++                    g_device.CreateBindGroup(&descriptor));
++  }
++  TextureWithSampler result = s.output;
++  if (shown.sampler) {
++    result.sampler = shown.sampler;
++  }
++  return result;
++}
++} // namespace
++
++void set_settings(const AuroraAaSettings& value) noexcept {
++  AuroraAaSettings clean = value;
++  clean.ssaoStrength = std::isfinite(clean.ssaoStrength) ? std::clamp(clean.ssaoStrength, 0.f, 1.f) : 0.6f;
++  clean.ssaoRadius = std::isfinite(clean.ssaoRadius) ? std::clamp(clean.ssaoRadius, 0.2f, 4.f) : 1.f;
++  clean.ssaoSoftness = std::isfinite(clean.ssaoSoftness) ? std::clamp(clean.ssaoSoftness, 0.f, 1.f) : 0.5f;
++  {
++    std::lock_guard lock(g_settingsMutex);
++    g_settings = clean;
++  }
++  gx::cel_scene::set_ao_enabled(clean.ssao);
++}
++
++AuroraAaSettings settings() noexcept {
++  std::lock_guard lock(g_settingsMutex);
++  return g_settings;
++}
++
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept {
++  const AuroraAaSettings current = settings();
++  if (!shown.view || shown.size.width == 0 || shown.size.height == 0 || !original.view) {
++    return shown;
++  }
++  TextureWithSampler result = shown;
++  if (current.ssao) {
++    result = apply_ssao(encoder, result, original, scene, current);
++  }
++  return result;
++}
++
++void shutdown() noexcept { g_state = {}; }
++
++} // namespace aurora::webgpu::aa
++
++void aurora_set_aa_settings(const AuroraAaSettings* settings) {
++  if (settings != nullptr) {
++    aurora::webgpu::aa::set_settings(*settings);
++  }
++}
+diff --git a/lib/webgpu/aa.hpp b/lib/webgpu/aa.hpp
+new file mode 100644
+index 0000000..79468a0
+--- /dev/null
++++ b/lib/webgpu/aa.hpp
+@@ -0,0 +1,28 @@
++#pragma once
++
++// LifeKing anti-aliasing and ambient occlusion post-processes on the game picture (any graphics API).
++// They run on the display copy at the game's render resolution, after the cel shading pass and
++// before the picture is scaled to the window:
++//   - SSAO darkens creases and contact areas of the 3D scene. It uses the depth of the scene
++//     snapshot (gx/cel_scene.hpp) and leaves the game's 2D UI as it is;
++//   - SMAA smooths the edges of the whole picture.
++// MSAA is not here: it is a setting of the frame buffer (AuroraConfig.msaa), fixed at start.
++
++#include <aurora/aurora.h>
++
++#include "gpu.hpp"
++#include "../gx/cel_scene.hpp"
++
++namespace aurora::webgpu::aa {
++
++void set_settings(const AuroraAaSettings& settings) noexcept;
++AuroraAaSettings settings() noexcept;
++
++// Render worker, per present. shown: the picture so far (after cel shading); original: the display
++// copy before any post-process (to find the UI). Returns shown itself when everything is off.
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                         const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene) noexcept;
++
++void shutdown() noexcept;
++
++} // namespace aurora::webgpu::aa
+diff --git a/lib/webgpu/cel.cpp b/lib/webgpu/cel.cpp
+new file mode 100644
+index 0000000..2f2fa7b
+--- /dev/null
++++ b/lib/webgpu/cel.cpp
+@@ -0,0 +1,722 @@
++#include "cel.hpp"
++
++#include "../internal.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <mutex>
++#include <string_view>
++
++#include <SDL3/SDL_timer.h>
++#include <atomic>
++#include <webgpu/webgpu_cpp.h>
++
++namespace aurora::webgpu::cel {
++namespace {
++Module Log("aurora::cel");
++
++std::mutex g_settingsMutex;
++AuroraCelSettings g_settings{
++    .enabled = false,
++    .bands = 4,
++    .bandSoftness = 0.2f,
++    .outlineStrength = 0.7f,
++    .outlineThickness = 1.f,
++    .outlineColor = {0.08f, 0.06f, 0.05f},
++    .keepUi = true,
++    .lineDetail = 0.f,
++    .hatching = 0.f,
++    .paper = 0.f,
++    .warmth = 0.f,
++    .watercolour = 0.f,
++    .vignette = 0.f,
++    .textureDetail = 0.f,
++    .animation = 0.f,
++    .filter2dScreens = true,
++};
++
++constexpr uint32_t FlagScene = 1u;   // the 3D scene snapshot is bound
++constexpr uint32_t FlagDepth = 2u;   // its depth is bound
++constexpr uint32_t FlagKeepUi = 4u;  // leave the UI as it is
++
++struct Uniforms {
++  float outSize[2];
++  float sceneSize[2];
++  float rect[4];
++  float outline[4];  // rgb, strength
++  float filter[4];   // copy filter taps, active
++  float bands;
++  float softness;
++  float thickness;
++  float rowStride;
++  uint32_t flags;
++  uint32_t pad[3];
++  float style[4];   // hatching, paper, warmth, vignette
++  float style2[4];  // watercolour, line detail, texture detail, pencil animation (drawings a second)
++  float style3[4];  // time in seconds, unused, unused, unused
++  float fog[4];     // the scene's GX fog: type (0 = none), a, b, c (see aa.cpp)
++};
++static_assert(sizeof(Uniforms) == 160);
++
++constexpr std::string_view kShaderSource = R"(
++struct Uniforms {
++    out_size: vec2<f32>,
++    scene_size: vec2<f32>,
++    rect: vec4<f32>,
++    outline: vec4<f32>,
++    copy_filter: vec4<f32>,
++    bands: f32,
++    softness: f32,
++    thickness: f32,
++    row_stride: f32,
++    flags: u32,
++    pad0: u32,
++    pad1: u32,
++    pad2: u32,
++    style: vec4<f32>,
++    style2: vec4<f32>,
++    style3: vec4<f32>,
++    fog: vec4<f32>,
++};
++
++@group(0) @binding(0) var<uniform> u: Uniforms;
++@group(0) @binding(1) var final_tex: texture_2d<f32>;
++@group(0) @binding(2) var scene_tex: texture_2d<f32>;
++@group(0) @binding(3) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn load_final(p: vec2<f32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(final_tex));
++    return textureLoad(final_tex, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
++fn load_scene(p: vec2<f32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(scene_tex));
++    return textureLoad(scene_tex, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
++fn load_depth(p: vec2<f32>) -> f32 {
++    let size = vec2<i32>(textureDimensions(depth_tex));
++    return textureLoad(depth_tex, clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(1)), 0).r;
++}
++
++// A pixel of the shown picture -> the same place in the scene snapshot (the display copy's source).
++fn scene_pos(fp: vec2<f32>) -> vec2<f32> {
++    return u.rect.xy + fp / u.out_size * u.rect.zw;
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++}
++
++// The colour that is painted: with "keep the UI" and a scene, the scene itself (the UI and the
++// see-through boxes are put back on top later), else the shown picture.
++fn load_paint(fp: vec2<f32>) -> vec3<f32> {
++    if ((u.flags & 5u) == 5u) {
++        return load_scene(scene_pos(fp));
++    }
++    return load_final(fp);
++}
++
++fn edge_luma(fp: vec2<f32>) -> f32 {
++    if ((u.flags & 1u) != 0u) {
++        return luma(load_scene(scene_pos(fp)));
++    }
++    return luma(load_final(fp));
++}
++
++// Brightness in flat bands; the colour is scaled, so the hue and saturation stay. The bands follow
++// the smoothed brightness (y_low); detail keeps the fine texture (stones, windows) on top of them.
++fn posterize(c: vec3<f32>, y_low: f32, detail: f32) -> vec3<f32> {
++    let n = u.bands;
++    let y = luma(c);
++    let g = y_low * n - 0.5;
++    let k = floor(g);
++    let fr = g - k;
++    let w = 0.5 * u.softness;
++    var s = step(0.5, fr);
++    if (w > 0.0001) {
++        s = smoothstep(0.5 - w, 0.5 + w, fr);
++    }
++    var q = clamp((k + s + 0.5) / n + (y - y_low) * detail, 0.0, 1.0);
++    // The darkest and the brightest parts keep their own value (no grey blacks, no dull whites).
++    let keep = min(smoothstep(0.0, 1.0 / n, y), smoothstep(0.0, 1.0 / n, 1.0 - y));
++    q = mix(y, q, keep);
++    if (y < 0.0001) {
++        return vec3<f32>(q);
++    }
++    var o = c * (q / y);
++    let m = max(max(o.r, o.g), o.b);
++    o = o / max(m, 1.0);
++    // What the scale-down took away comes back as white, so the band's brightness stays.
++    o = o + vec3<f32>(max(q - luma(o), 0.0));
++    return clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++// Value noise (static: the grain and the strokes stay fixed on the screen).
++fn hash2(p: vec2<f32>) -> f32 {
++    var q = fract(p * vec2<f32>(123.34, 456.21));
++    q = q + dot(q, q + 45.32);
++    return fract(q.x * q.y);
++}
++fn vnoise(p: vec2<f32>) -> f32 {
++    let i = floor(p);
++    let f = fract(p);
++    let w = f * f * (3.0 - 2.0 * f);
++    let a = mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), w.x);
++    let b = mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), w.x);
++    return mix(a, b, w.y);
++}
++
++// How much of the game's fog covers a pixel (0 = none, 1 = only fog), as gx/shader.cpp computes it
++// (the same as in aa.cpp). raw is the reversed depth.
++fn fog_amount(raw: f32) -> f32 {
++    let kind = i32(u.fog.x + 0.5);
++    if (kind == 0) {
++        return 0.0;
++    }
++    let z_depth = 1.0 - raw;
++    var f = 0.0;
++    if ((kind & 8) != 0) {
++        f = clamp(u.fog.y * z_depth - u.fog.w, 0.0, 1.0);
++    } else {
++        f = clamp(u.fog.y / (u.fog.z - z_depth) - u.fog.w, 0.0, 1.0);
++    }
++    let base = kind & 7;
++    if (base == 4) {
++        return 1.0 - exp2(-8.0 * f);
++    }
++    if (base == 5) {
++        return 1.0 - exp2(-8.0 * f * f);
++    }
++    if (base == 6) {
++        return exp2(-8.0 * (1.0 - f));
++    }
++    if (base == 7) {
++        let g = 1.0 - f;
++        return exp2(-8.0 * g * g);
++    }
++    return f;
++}
++
++// One set of pencil strokes along dir (unit vector), period in 480-line pixels; 0..1.
++fn strokes(q: vec2<f32>, dir: vec2<f32>, period: f32) -> f32 {
++    let across = dot(q, vec2<f32>(-dir.y, dir.x)) / period;
++    let along = dot(q, dir);
++    let wobble = vnoise(vec2<f32>(along * 0.05, floor(across))) * 0.35;
++    let s = fract(across + wobble);
++    let line = 1.0 - smoothstep(0.10, 0.24, abs(s - 0.5));
++    // Each stroke has its own length and gaps.
++    let gap = smoothstep(0.30, 0.55, vnoise(vec2<f32>(along * 0.09, floor(across + wobble) * 7.3)));
++    return line * gap;
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let fp = pos.xy;
++    let shown = load_final(fp);
++    let hatching = u.style.x;
++    let paper = u.style.y;
++    let warmth = u.style.z;
++    let vignette = u.style.w;
++    let watercolour = u.style2.x;
++    let detail = u.style2.y;
++    // Pixels of the game's own 480-line picture: the grain and strokes keep their size at any scale.
++    let px = u.out_size.y / 480.0;
++    // Pencil animation: a new drawing of the strokes and the grain N times a second, as in hand-drawn
++    // animation (0 = fixed on the screen).
++    var drawing = 0.0;
++    if (u.style2.w > 0.0) {
++        drawing = floor(u.style3.x * u.style2.w);
++    }
++    let q = fp / px + vec2<f32>(hash2(vec2<f32>(drawing, 3.7)), hash2(vec2<f32>(drawing, 9.1))) * 97.0;
++
++    // Watercolour: the colour spreads a little past the lines.
++    let bleed = (vec2<f32>(vnoise(q * 0.45), vnoise(q * 0.45 + vec2<f32>(19.7, 3.1))) - 0.5) * 3.0 * watercolour * px;
++    let paint = load_paint(fp + bleed);
++    // Smoothed brightness for the bands: 3x3 samples, 2 pixels of the 480-line picture apart.
++    var y_low = 0.0;
++    for (var j = -1; j <= 1; j = j + 1) {
++        for (var i = -1; i <= 1; i = i + 1) {
++            y_low = y_low + luma(load_paint(fp + bleed + vec2<f32>(f32(i), f32(j)) * 2.0 * px));
++        }
++    }
++    y_low = y_low / 9.0;
++    var cel = posterize(paint, y_low, u.style2.z);
++
++    // Outline width: thickness in pixels of the game's own 480-line picture, half on each side.
++    let t = max(0.5 * u.thickness * px, 1.0);
++
++    // Colour edges (Sobel on the brightness).
++    let tl = edge_luma(fp + vec2<f32>(-t, -t));
++    let tc = edge_luma(fp + vec2<f32>(0.0, -t));
++    let tr = edge_luma(fp + vec2<f32>(t, -t));
++    let ml = edge_luma(fp + vec2<f32>(-t, 0.0));
++    let mr = edge_luma(fp + vec2<f32>(t, 0.0));
++    let bl = edge_luma(fp + vec2<f32>(-t, t));
++    let bc = edge_luma(fp + vec2<f32>(0.0, t));
++    let br = edge_luma(fp + vec2<f32>(t, t));
++    let gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
++    let gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
++    let colourLow = mix(0.10, 0.05, detail);
++    let colourEdge = smoothstep(colourLow, colourLow * 2.5, sqrt(gx * gx + gy * gy) * 0.25);
++
++    var edge = colourEdge;
++    if ((u.flags & 2u) != 0u) {
++        // Depth edges: the depth is 1/distance (reversed Z), which changes linearly across any flat
++        // surface, so its second difference is zero there and large where one object ends.
++        let sp = scene_pos(fp);
++        let st = t * u.rect.zw / u.out_size;
++        let dc = load_depth(sp);
++        let dl = load_depth(sp - vec2<f32>(st.x, 0.0));
++        let dr = load_depth(sp + vec2<f32>(st.x, 0.0));
++        let du = load_depth(sp - vec2<f32>(0.0, st.y));
++        let dd = load_depth(sp + vec2<f32>(0.0, st.y));
++        let m = max(dc, max(max(dl, dr), max(du, dd)));
++        let lap = abs(dl + dr - 2.0 * dc) + abs(du + dd - 2.0 * dc);
++        var depthEdge = 0.0;
++        if (m > 0.000001) {
++            // More detail: the smaller bends of a surface (folds, corners) get lines too.
++            let depthLow = mix(0.04, 0.012, detail);
++            depthEdge = smoothstep(depthLow, depthLow * 3.0, lap / m);
++        }
++        // With depth, colour edges only add the strong lines inside a surface.
++        edge = max(depthEdge, 0.5 * colourEdge);
++        // The game's fog covers the lines too: a far, hazy object (the tall spire) is not drawn
++        // with a hard line at its foot only. The nearest of the 5 depths (largest reversed depth)
++        // tells how much fog lies on the line.
++        edge = edge * (1.0 - fog_amount(m));
++    }
++    // A hand-drawn line is not even: its strength changes along it.
++    let pressure = mix(1.0, 0.55 + 0.6 * vnoise(q * 0.3), min(watercolour + hatching, 1.0));
++    cel = mix(cel, u.outline.rgb, clamp(edge * u.outline.a * pressure, 0.0, 1.0));
++
++    // Pencil hatching in the shadows: one direction in the shade, a second one in the dark.
++    if (hatching > 0.001) {
++        let y = luma(paint);
++        let h1 = strokes(q, vec2<f32>(0.7071, 0.7071), 3.2) * (1.0 - smoothstep(0.22, 0.55, y));
++        let h2 = strokes(q, vec2<f32>(0.7071, -0.7071), 3.6) * (1.0 - smoothstep(0.08, 0.28, y));
++        cel = mix(cel, u.outline.rgb, max(h1, h2) * hatching * 0.6);
++    }
++
++    // Paper: a cream tint in the light parts, ink never fully black, and a light grain.
++    if (paper > 0.001) {
++        let cream = vec3<f32>(1.0, 0.955, 0.86);
++        cel = cel * mix(vec3<f32>(1.0), cream, paper * 0.6) + vec3<f32>(0.035, 0.028, 0.018) * paper;
++        let grain = vnoise(q * 1.3) * 0.6 + vnoise(q * 4.3) * 0.4;
++        cel = cel * (1.0 + (grain - 0.5) * 0.16 * paper);
++    }
++    // Watercolour: a little paler, as paint on paper.
++    cel = mix(cel, vec3<f32>(1.0, 0.97, 0.9), 0.1 * watercolour);
++    // Warm colours: a little less saturation, more amber.
++    if (warmth > 0.001) {
++        cel = mix(cel, vec3<f32>(luma(cel)), 0.15 * warmth);
++        cel = cel * vec3<f32>(1.0 + 0.07 * warmth, 1.0 + 0.015 * warmth, 1.0 - 0.10 * warmth);
++    }
++    // A warm, darker edge around the picture.
++    if (vignette > 0.001) {
++        let aspect = u.out_size.x / u.out_size.y;
++        let c = (fp / u.out_size - 0.5) * vec2<f32>(aspect, 1.0);
++        let d = length(c) / length(vec2<f32>(aspect, 1.0) * 0.5);
++        let v = smoothstep(0.5, 1.05, d) * vignette;
++        cel = cel * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.30, 0.20), v);
++    }
++    cel = clamp(cel, vec3<f32>(0.0), vec3<f32>(1.0));
++
++    if ((u.flags & 5u) == 5u) {
++        // Keep the UI: where the shown picture differs from the scene, the UI was drawn on top.
++        let sp = scene_pos(fp);
++        var scene = load_scene(sp);
++        if (u.copy_filter.w > 0.5) {
++            let prev = load_scene(sp - vec2<f32>(0.0, u.row_stride));
++            let next = load_scene(sp + vec2<f32>(0.0, u.row_stride));
++            scene = clamp((prev * u.copy_filter.x + scene * u.copy_filter.y + next * u.copy_filter.z) / 64.0,
++                          vec3<f32>(0.0), vec3<f32>(1.0));
++        }
++        // A fade (a flat picture drawn over the whole frame, often to black) changes every pixel in
++        // the same way: shown = scene * k + b. Fit k and b on 16 points; the UI only covers a few.
++        var k = 1.0;
++        var b = vec3<f32>(0.0);
++        var keepPoint = array<bool, 16>();
++        // A large UI box (the title menu) can cover many of the 16 points. If enough points show
++        // the scene as it is, there is no fade.
++        var same = 0;
++        for (var i = 0; i < 16; i = i + 1) {
++            let p = (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) * 0.25 * u.out_size;
++            let r = abs(load_final(p) - load_scene(scene_pos(p)));
++            if (max(max(r.r, r.g), r.b) < 0.03) {
++                same = same + 1;
++            }
++        }
++        for (var fit_pass = 0; fit_pass < 2 && same < 6; fit_pass = fit_pass + 1) {
++            var n = 0.0;
++            var ss = vec3<f32>(0.0);
++            var sh = vec3<f32>(0.0);
++            var sss = 0.0;
++            var ssh = 0.0;
++            for (var i = 0; i < 16; i = i + 1) {
++                let p = (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) * 0.25 * u.out_size;
++                let s = load_scene(scene_pos(p));
++                let h = load_final(p);
++                if (fit_pass == 0) {
++                    keepPoint[i] = true;
++                } else {
++                    let r = abs(h - (s * k + b));
++                    keepPoint[i] = max(max(r.r, r.g), r.b) < 0.06;
++                }
++                if (keepPoint[i]) {
++                    n = n + 1.0;
++                    ss = ss + s;
++                    sh = sh + h;
++                    sss = sss + luma(s) * luma(s);
++                    ssh = ssh + luma(s) * luma(h);
++                }
++            }
++            if (n < 6.0) {
++                k = 1.0;
++                b = vec3<f32>(0.0);
++                break;
++            }
++            let ms = ss / n;
++            let mh = sh / n;
++            let varS = sss / n - luma(ms) * luma(ms);
++            if (varS > 0.0004) {
++                k = clamp((ssh / n - luma(ms) * luma(mh)) / varS, 0.0, 1.0);
++            } else {
++                k = 1.0;
++            }
++            b = mh - ms * k;
++        }
++        if (k > 0.985 && max(max(abs(b.r), abs(b.g)), abs(b.b)) < 0.015) {
++            k = 1.0;
++            b = vec3<f32>(0.0);
++        }
++        let p_under = clamp(scene * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
++        let cel_under = clamp(cel * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
++        let d = abs(shown - p_under);
++        let ui = smoothstep(0.03, 0.08, max(max(d.r, d.g), d.b));
++        var ui_pixel = shown;
++        if (ui > 0.0) {
++            // A translucent box (a text box): shown = scene * t + c, with t and c nearly the same
++            // in a small area. Fit them on 5x5 points around the pixel (two passes, the letters
++            // are left out), then put the cel picture behind the box. Opaque UI gives t = 0.
++            var t = 0.0;
++            var c = vec3<f32>(0.0);
++            var fit_ok = false;
++            var keepLocal = array<bool, 25>();
++            for (var lp = 0; lp < 2; lp = lp + 1) {
++                var n = 0.0;
++                var ss = vec3<f32>(0.0);
++                var sh = vec3<f32>(0.0);
++                var sss = 0.0;
++                var ssh = 0.0;
++                var shh = 0.0;
++                for (var i = 0; i < 25; i = i + 1) {
++                    let o = vec2<f32>(f32(i % 5) - 2.0, f32(i / 5) - 2.0) * 2.0 * px;
++                    let q2 = clamp(fp + o, vec2<f32>(0.5), u.out_size - 0.5);
++                    let s = clamp(load_scene(scene_pos(q2)) * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
++                    let h = load_final(q2);
++                    if (lp == 0) {
++                        keepLocal[i] = true;
++                    } else {
++                        let r = abs(h - (s * t + c));
++                        keepLocal[i] = max(max(r.r, r.g), r.b) < 0.05;
++                    }
++                    if (keepLocal[i]) {
++                        n = n + 1.0;
++                        ss = ss + s;
++                        sh = sh + h;
++                        sss = sss + luma(s) * luma(s);
++                        ssh = ssh + luma(s) * luma(h);
++                        shh = shh + luma(h) * luma(h);
++                    }
++                }
++                if (n < 8.0) {
++                    fit_ok = false;
++                    break;
++                }
++                let ms = ss / n;
++                let mh = sh / n;
++                let varS = sss / n - luma(ms) * luma(ms);
++                if (varS > 0.0006) {
++                    let cov = ssh / n - luma(ms) * luma(mh);
++                    let varH = shh / n - luma(mh) * luma(mh);
++                    t = clamp(cov / varS, 0.0, 0.95);
++                    c = mh - ms * t;
++                    // The box must show the detail of the scene (r^2 of the fit). A box that shows a
++                    // blurred copy of the scene (the title menu) is not see-through: keep it as it is.
++                    fit_ok = cov > 0.0 && cov * cov > 0.8 * varS * max(varH, 1e-6);
++                } else {
++                    // Flat scene here (no fit is possible): a dark box darkens it, a light glow
++                    // (white, no hue) brightens it.
++                    let ys = luma(p_under);
++                    let yh = luma(shown);
++                    if (yh < ys) {
++                        fit_ok = true;
++                        t = clamp(yh / max(ys, 0.02), 0.0, 0.95);
++                    } else {
++                        t = clamp((1.0 - yh) / max(1.0 - ys, 0.02), 0.0, 0.95);
++                    }
++                    c = shown - p_under * t;
++                    if (yh >= ys) {
++                        fit_ok = max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b) < 0.1;
++                    }
++                }
++            }
++            let r0 = abs(shown - (p_under * t + c));
++            if (fit_ok && t > 0.1 && max(max(r0.r, r0.g), r0.b) < 0.05) {
++                // Close to the text (a letter within 2 pixels of the game's picture), the box keeps
++                // the scene as the game drew it: no outline or pencil line touches a letter.
++                var near_text = false;
++                for (var i = 0; i < 8; i = i + 1) {
++                    let a = f32(i) * 0.7854;
++                    let q2 = clamp(fp + vec2<f32>(cos(a), sin(a)) * 2.0 * px, vec2<f32>(0.5), u.out_size - 0.5);
++                    let s2 = clamp(load_scene(scene_pos(q2)) * k + b, vec3<f32>(0.0), vec3<f32>(1.0));
++                    let r2 = abs(load_final(q2) - (s2 * t + c));
++                    if (max(max(r2.r, r2.g), r2.b) > 0.12) {
++                        near_text = true;
++                    }
++                }
++                if (!near_text) {
++                    ui_pixel = clamp(shown + (cel_under - p_under) * t, vec3<f32>(0.0), vec3<f32>(1.0));
++                }
++            }
++        }
++        // The fade goes on top of the cel picture, and the UI stays as it is.
++        cel = mix(cel_under, ui_pixel, ui);
++    }
++    return vec4<f32>(cel, 1.0);
++}
++)";
++
++struct State {
++  wgpu::BindGroupLayout layout;
++  wgpu::Buffer uniforms;
++  wgpu::RenderPipeline pipeline;
++  wgpu::TextureFormat pipelineFormat = wgpu::TextureFormat::Undefined;
++  wgpu::TextureView dummyColor;
++  wgpu::TextureFormat dummyColorFormat = wgpu::TextureFormat::Undefined;
++  wgpu::TextureView dummyDepth;
++  TextureWithSampler output;
++  bool loggedFirst = false;
++};
++State g_state;
++
++wgpu::TextureView make_dummy(wgpu::TextureFormat format, const char* label) noexcept {
++  const wgpu::TextureDescriptor descriptor{
++      .label = label,
++      .usage = wgpu::TextureUsage::TextureBinding,
++      .dimension = wgpu::TextureDimension::e2D,
++      .size = {1, 1, 1},
++      .format = format,
++      .mipLevelCount = 1,
++      .sampleCount = 1,
++  };
++  return g_device.CreateTexture(&descriptor).CreateView();
++}
++
++void ensure_pipeline(wgpu::TextureFormat format) noexcept {
++  auto& s = g_state;
++  if (!s.layout) {
++    const auto texture = [](uint32_t binding) {
++      return wgpu::BindGroupLayoutEntry{
++          .binding = binding,
++          .visibility = wgpu::ShaderStage::Fragment,
++          .texture =
++              wgpu::TextureBindingLayout{
++                  .sampleType = wgpu::TextureSampleType::UnfilterableFloat,
++                  .viewDimension = wgpu::TextureViewDimension::e2D,
++              },
++      };
++    };
++    const std::array entries{
++        wgpu::BindGroupLayoutEntry{
++            .binding = 0,
++            .visibility = wgpu::ShaderStage::Fragment,
++            .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
++        },
++        texture(1),
++        texture(2),
++        texture(3),
++    };
++    const wgpu::BindGroupLayoutDescriptor layoutDescriptor{
++        .label = "Cel shading layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.layout = g_device.CreateBindGroupLayout(&layoutDescriptor);
++    const wgpu::BufferDescriptor bufferDescriptor{
++        .label = "Cel shading uniforms",
++        .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
++        .size = sizeof(Uniforms),
++    };
++    s.uniforms = g_device.CreateBuffer(&bufferDescriptor);
++    s.dummyDepth = make_dummy(wgpu::TextureFormat::R32Float, "Cel shading no depth");
++  }
++  if (s.dummyColorFormat != format) {
++    s.dummyColor = make_dummy(format, "Cel shading no scene");
++    s.dummyColorFormat = format;
++  }
++  if (s.pipeline && s.pipelineFormat == format) {
++    return;
++  }
++  wgpu::ShaderSourceWGSL source{};
++  source.code = kShaderSource;
++  const wgpu::ShaderModuleDescriptor moduleDescriptor{.nextInChain = &source, .label = "Cel shading module"};
++  const auto module = g_device.CreateShaderModule(&moduleDescriptor);
++  const wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor{
++      .bindGroupLayoutCount = 1,
++      .bindGroupLayouts = &s.layout,
++  };
++  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDescriptor);
++  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All}};
++  const wgpu::FragmentState fragment{
++      .module = module,
++      .entryPoint = "fs_main",
++      .targetCount = targets.size(),
++      .targets = targets.data(),
++  };
++  const wgpu::RenderPipelineDescriptor descriptor{
++      .label = "Cel shading pipeline",
++      .layout = pipelineLayout,
++      .vertex = wgpu::VertexState{.module = module, .entryPoint = "vs_main"},
++      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
++      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
++      .fragment = &fragment,
++  };
++  s.pipeline = g_device.CreateRenderPipeline(&descriptor);
++  s.pipelineFormat = format;
++}
++} // namespace
++
++void set_settings(const AuroraCelSettings& value) noexcept {
++  AuroraCelSettings clean = value;
++  clean.bands = std::clamp(clean.bands, 2, 8);
++  clean.bandSoftness = std::clamp(clean.bandSoftness, 0.f, 1.f);
++  clean.outlineStrength = std::clamp(clean.outlineStrength, 0.f, 1.f);
++  clean.outlineThickness = std::clamp(clean.outlineThickness, 0.5f, 4.f);
++  clean.animation = std::isfinite(clean.animation) ? std::clamp(clean.animation, 0.f, 24.f) : 0.f;
++  for (float* v : {&clean.textureDetail, &clean.lineDetail, &clean.hatching, &clean.paper, &clean.warmth, &clean.watercolour,
++                   &clean.vignette}) {
++    *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : 0.f;
++  }
++  for (float& c : clean.outlineColor) {
++    c = std::isfinite(c) ? std::clamp(c, 0.f, 1.f) : 0.f;
++  }
++  {
++    std::lock_guard lock(g_settingsMutex);
++    g_settings = clean;
++  }
++  gx::cel_scene::set_enabled(clean.enabled);
++}
++
++AuroraCelSettings settings() noexcept {
++  std::lock_guard lock(g_settingsMutex);
++  return g_settings;
++}
++
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
++                         const gx::cel_scene::SceneFrame& scene) noexcept {
++  const AuroraCelSettings current = settings();
++  if (!current.enabled || !source.view || source.size.width == 0 || source.size.height == 0) {
++    return source;
++  }
++  if (current.keepUi && !scene.valid && !current.filter2dScreens) {
++    // No 3D scene in this frame (a menu or title screen drawn in 2D only): all of it is UI.
++    return source;
++  }
++  // With filter2dScreens, a frame with no 3D scene (the title screen picture) is filtered as a
++  // whole: no scene and no depth, so the outlines come from the colour edges only.
++  auto& s = g_state;
++  ensure_pipeline(source.format);
++  if (!s.output.texture || s.output.size.width != source.size.width ||
++      s.output.size.height != source.size.height || s.output.format != source.format) {
++    s.output = create_render_texture(source.size.width, source.size.height, false);
++  }
++  if (!s.loggedFirst) {
++    s.loggedFirst = true;
++    Log.info("Cel shading on: picture {}x{}, scene {}, depth {}", source.size.width, source.size.height,
++             scene.valid ? "found" : "none", scene.valid && scene.depth ? "yes" : "no");
++  }
++
++  const bool hasScene = scene.valid && scene.color;
++  const bool hasDepth = hasScene && scene.depth;
++  uint32_t flags = 0;
++  flags |= hasScene ? FlagScene : 0u;
++  flags |= hasDepth ? FlagDepth : 0u;
++  flags |= current.keepUi ? FlagKeepUi : 0u;
++  const bool filterActive = scene.copyFilter[0] != 0 || scene.copyFilter[1] != 64 || scene.copyFilter[2] != 0;
++  const Uniforms uniforms{
++      .outSize = {static_cast<float>(source.size.width), static_cast<float>(source.size.height)},
++      .sceneSize = {static_cast<float>(scene.width), static_cast<float>(scene.height)},
++      .rect = {static_cast<float>(scene.rect.x), static_cast<float>(scene.rect.y),
++               static_cast<float>(hasScene && scene.rect.width > 0 ? scene.rect.width : source.size.width),
++               static_cast<float>(hasScene && scene.rect.height > 0 ? scene.rect.height : source.size.height)},
++      .outline = {current.outlineColor[0], current.outlineColor[1], current.outlineColor[2], current.outlineStrength},
++      .filter = {static_cast<float>(scene.copyFilter[0]), static_cast<float>(scene.copyFilter[1]),
++                 static_cast<float>(scene.copyFilter[2]), filterActive ? 1.f : 0.f},
++      .bands = static_cast<float>(current.bands),
++      .softness = current.bandSoftness,
++      .thickness = current.outlineThickness,
++      .rowStride = std::max(scene.copyFilterRowStride, 1.f),
++      .flags = flags,
++      .pad = {0, 0, 0},
++      .style = {current.hatching, current.paper, current.warmth, current.vignette},
++      .style2 = {current.watercolour, current.lineDetail, current.textureDetail, current.animation},
++      .style3 = {static_cast<float>(static_cast<double>(SDL_GetTicks() % 3600000u) / 1000.0), 0.f, 0.f, 0.f},
++      .fog = {hasScene ? scene.fog[0] : 0.f, scene.fog[1], scene.fog[2], scene.fog[3]},
++  };
++  g_queue.WriteBuffer(s.uniforms, 0, &uniforms, sizeof(uniforms));
++
++  const std::array entries{
++      wgpu::BindGroupEntry{.binding = 0, .buffer = s.uniforms, .size = sizeof(Uniforms)},
++      wgpu::BindGroupEntry{.binding = 1, .textureView = source.view},
++      wgpu::BindGroupEntry{.binding = 2, .textureView = hasScene ? scene.color : s.dummyColor},
++      wgpu::BindGroupEntry{.binding = 3, .textureView = hasDepth ? scene.depth : s.dummyDepth},
++  };
++  const wgpu::BindGroupDescriptor bindGroupDescriptor{
++      .label = "Cel shading bind group",
++      .layout = s.layout,
++      .entryCount = entries.size(),
++      .entries = entries.data(),
++  };
++  const auto bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
++
++  const std::array attachments{
++      wgpu::RenderPassColorAttachment{
++          .view = s.output.view,
++          .loadOp = wgpu::LoadOp::Clear,
++          .storeOp = wgpu::StoreOp::Store,
++      },
++  };
++  const wgpu::RenderPassDescriptor descriptor{
++      .label = "Cel shading pass",
++      .colorAttachmentCount = attachments.size(),
++      .colorAttachments = attachments.data(),
++  };
++  const auto pass = encoder.BeginRenderPass(&descriptor);
++  pass.SetPipeline(s.pipeline);
++  pass.SetBindGroup(0, bindGroup, 0, nullptr);
++  pass.Draw(3);
++  pass.End();
++
++  TextureWithSampler result = s.output;
++  if (source.sampler) {
++    result.sampler = source.sampler;  // same filtering as the picture it replaces
++  }
++  return result;
++}
++
++void shutdown() noexcept { g_state = {}; }
++
++} // namespace aurora::webgpu::cel
++
++void aurora_set_cel_shading(const AuroraCelSettings* settings) {
++  if (settings != nullptr) {
++    aurora::webgpu::cel::set_settings(*settings);
++  }
++}
+diff --git a/lib/webgpu/cel.hpp b/lib/webgpu/cel.hpp
+new file mode 100644
+index 0000000..3c83335
+--- /dev/null
++++ b/lib/webgpu/cel.hpp
+@@ -0,0 +1,26 @@
++#pragma once
++
++// LifeKing cel shading, a post-process on the game picture (any graphics API, SDR and HDR).
++// It runs on the display copy at the game's render resolution, before the picture is scaled to the
++// window, so the picture settings, the F10 overlay and the HDR pass come after it:
++//   - the brightness is cut into a few flat bands (the hue and saturation stay);
++//   - dark outlines come from depth jumps of the 3D scene and from strong colour edges;
++//   - with "keep UI", the game's 2D UI is left as it is (see gx/cel_scene.hpp).
++
++#include <aurora/aurora.h>
++
++#include "gpu.hpp"
++#include "../gx/cel_scene.hpp"
++
++namespace aurora::webgpu::cel {
++
++void set_settings(const AuroraCelSettings& settings) noexcept;
++AuroraCelSettings settings() noexcept;
++
++// Render worker, per present: the cel-shaded picture, or source itself when cel shading is off.
++TextureWithSampler apply(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
++                         const gx::cel_scene::SceneFrame& scene) noexcept;
++
++void shutdown() noexcept;
++
++} // namespace aurora::webgpu::cel
 diff --git a/lib/webgpu/gpu.cpp b/lib/webgpu/gpu.cpp
-index 6f4caab..f26d46b 100644
+index 6f4caab..73c5898 100644
 --- a/lib/webgpu/gpu.cpp
 +++ b/lib/webgpu/gpu.cpp
-@@ -42,6 +42,13 @@ wgpu::Surface g_surface;
+@@ -25,6 +25,9 @@
+ #include "../internal.hpp"
+ #include "../window.hpp"
+ #include "gpu_prof.hpp"
++#include "hdr.hpp"
++#include "aa.hpp"
++#include "cel.hpp"
+ 
+ #ifdef WEBGPU_DAWN
+ #include "../dawn/TracyPlatform.hpp"
+@@ -42,6 +45,13 @@ wgpu::Surface g_surface;
  wgpu::BackendType g_backendType;
  GraphicsConfig g_graphicsConfig;
  TextureWithSampler g_frameBuffer;
@@ -2278,14 +4695,113 @@ index 6f4caab..f26d46b 100644
  TextureWithSampler g_frameBufferResolved;
  TextureWithSampler g_depthBuffer;
  TextureWithSampler g_normalBuffer;
-@@ -1222,6 +1229,7 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+@@ -769,11 +779,17 @@ static wgpu::BackendType to_wgpu_backend(AuroraBackend backend) {
+ 
+ static uint32_t g_maxTextureDimension2D = 0;
+ 
++// Dawn's surface is left unconfigured while HDR output (hdr.cpp) owns the window's swapchain.
++static bool g_surfaceConfigured = false;
++
+ static bool release_surface_locked() noexcept {
+   if (!g_surface) {
+     return false;
+   }
+-  g_surface.Unconfigure();
++  if (g_surfaceConfigured) {
++    g_surface.Unconfigure();
++    g_surfaceConfigured = false;
++  }
+   g_surface = {};
+   return true;
+ }
+@@ -809,6 +825,7 @@ static bool create_surface() {
+   }
+   window::SurfaceLock surfaceLock;
+   g_surface = create_window_surface(g_instance, window, "Surface");
++  g_surfaceConfigured = false;
+   if (!g_surface) {
+     Log.error("Failed to create surface");
+     return false;
+@@ -985,6 +1002,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+       requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryIOSurface);
+       requiredFeatures.push_back(wgpu::FeatureName::SharedFenceMTLSharedEvent);
+     }
++    // LifeKing: HDR output shares its texture and fences with a D3D11 swapchain (hdr.cpp).
++    const bool hdrFeatures = hdr::features_supported(g_adapter, backend);
++    if (hdrFeatures) {
++      requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle);
++      requiredFeatures.push_back(wgpu::FeatureName::SharedFenceDXGISharedHandle);
++    }
++    hdr::set_device_features(hdrFeatures);
+ 
+     g_hasCoreFeatures = false;
+     g_bcTexturesSupported = false;
+@@ -1155,6 +1179,9 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+ void shutdown() {
+   g_initialized = false;
+   gfx::gpu_synchronize();
++  hdr::shutdown();
++  cel::shutdown();
++  aa::shutdown();
+   gpu_prof::shutdown();
+   g_CopyBindGroupLayout = {};
+   g_CopyPipeline = {};
+@@ -1180,6 +1207,7 @@ void shutdown() {
+ 
+ void release_surface() noexcept {
+   gfx::gpu_synchronize();
++  hdr::release();
+   bool released = false;
+   {
+     window::SurfaceLock surfaceLock;
+@@ -1215,13 +1243,36 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t
+     Log.info("Using present mode {}", magic_enum::enum_name(presentMode));
+     g_graphicsConfig.surfaceConfiguration.presentMode = presentMode;
+   }
+-  auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
+-  surfaceConfiguration.device = g_device;
+-  {
++  // LifeKing HDR output: Dawn's surface stays unconfigured while the HDR swapchain has the window.
++  bool hdrOutput = hdr::wanted();
++  if (hdrOutput) {
++    bool unconfigured = false;
++    {
++      window::SurfaceLock surfaceLock;
++      if (g_surfaceConfigured) {
++        g_surface.Unconfigure();
++        g_surfaceConfigured = false;
++        unconfigured = true;
++      }
++    }
++    if (unconfigured) {
++      wait_surface_retired();
++    }
++    if (!hdr::configure(nativeWidth, nativeHeight)) {
++      hdr::release();
++      hdrOutput = false;
++    }
++  }
++  if (!hdrOutput) {
++    hdr::release();
++    auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
++    surfaceConfiguration.device = g_device;
+     window::SurfaceLock surfaceLock;
      g_surface.Configure(&surfaceConfiguration);
++    g_surfaceConfigured = true;
    }
    g_frameBuffer = create_render_texture(width, height, true);
 +  g_frameBufferSize.store((static_cast<uint64_t>(width) << 32) | height, std::memory_order_release);
    g_frameBufferResolved = create_render_texture(width, height, false);
    g_depthBuffer = create_depth_texture(width, height);
    if (g_graphicsConfig.normalBuffer) {
+@@ -1236,6 +1287,7 @@ bool refresh_surface(bool recreate) {
+     return false;
+   }
+   if (!window::is_presentable()) {
++    hdr::release();
+     bool released = false;
+     {
+       window::SurfaceLock surfaceLock;
 diff --git a/lib/webgpu/gpu.hpp b/lib/webgpu/gpu.hpp
 index f3992d2..9683c55 100644
 --- a/lib/webgpu/gpu.hpp
@@ -2304,6 +4820,1150 @@ index f3992d2..9683c55 100644
  extern TextureWithSampler g_frameBufferResolved;
  extern TextureWithSampler g_depthBuffer;
  extern TextureWithSampler g_normalBuffer;
+diff --git a/lib/webgpu/hdr.cpp b/lib/webgpu/hdr.cpp
+new file mode 100644
+index 0000000..d11e2ec
+--- /dev/null
++++ b/lib/webgpu/hdr.cpp
+@@ -0,0 +1,1081 @@
++#include "hdr.hpp"
++
++#include "gpu.hpp"
++#include "../internal.hpp"
++#include "../window.hpp"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <mutex>
++#include <string_view>
++
++#include <magic_enum.hpp>
++#include <webgpu/webgpu_cpp.h>
++
++#if defined(_WIN32)
++#define WIN32_LEAN_AND_MEAN
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <d3d11_4.h>
++#include <dxgi1_6.h>
++#include <wrl/client.h>
++#include <SDL3/SDL_properties.h>
++#include <SDL3/SDL_timer.h>
++#include <SDL3/SDL_video.h>
++#endif
++
++namespace aurora::webgpu::hdr {
++namespace {
++Module Log("aurora::hdr");
++
++std::mutex g_settingsMutex;
++AuroraHdrSettings g_settings{
++    .mode = AURORA_HDR_MODE_OFF,
++    .format = AURORA_HDR_FORMAT_HDR10,
++    .peakNits = 0.f,
++    .paperWhiteNits = 200.f,
++    .gamma = 2.2f,
++    .contrast = 1.f,
++    .saturation = 1.f,
++    .highlights = 0.3f,
++};
++std::atomic<AuroraHdrStatus> g_status{AURORA_HDR_STATUS_OFF};
++std::atomic_bool g_active = false;
++std::atomic_bool g_deviceFeatures = false;
++
++std::mutex g_displayMutex;
++AuroraHdrDisplayInfo g_display{};
++
++struct Uniforms {
++  float peakNits;
++  float paperWhiteNits;
++  float gamma;
++  float contrast;
++  float saturation;
++  float highlights;
++  uint32_t format;
++  float pad;
++};
++
++constexpr std::string_view kShaderSource = R"(
++struct Uniforms {
++    peak_nits: f32,
++    paper_nits: f32,
++    gamma: f32,
++    contrast: f32,
++    saturation: f32,
++    highlights: f32,
++    format: u32,
++    pad: f32,
++};
++
++@group(0) @binding(0) var<uniform> u: Uniforms;
++@group(0) @binding(1) var sdr: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn pq_encode(nits: vec3<f32>) -> vec3<f32> {
++    let m1 = 0.1593017578125;
++    let m2 = 78.84375;
++    let c1 = 0.8359375;
++    let c2 = 18.8515625;
++    let c3 = 18.6875;
++    let y = pow(clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(m1));
++    return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3<f32>(m2));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = textureDimensions(sdr);
++    let p = min(vec2<u32>(pos.xy), size - vec2<u32>(1u));
++    var c = clamp(textureLoad(sdr, p, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
++
++    // Contrast around mid grey, on the encoded (gamma) values.
++    c = clamp((c - 0.5) * u.contrast + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
++    // SDR picture to linear light, 1.0 = SDR white.
++    var lin = pow(c, vec3<f32>(u.gamma));
++    // Saturation around the Rec.709 luminance.
++    let y = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
++    lin = max(mix(vec3<f32>(y), lin, u.saturation), vec3<f32>(0.0));
++
++    if (u.format == 2u) {
++        // SDR picture settings: back to the screen's usual 2.2 gamma.
++        return vec4<f32>(pow(clamp(lin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
++    }
++
++    // Highlight expansion: above the knee the brightest channel rises smoothly (C1 at the knee) so
++    // that SDR white reaches paper * (1 + highlights * (peak / paper - 1)). Hue stays (one scale).
++    let knee = 0.55;
++    let top = 1.0 + u.highlights * max(u.peak_nits / u.paper_nits - 1.0, 0.0);
++    let m = max(max(lin.r, lin.g), lin.b);
++    if (m > knee && top > 1.0) {
++        let t = (min(m, 1.0) - knee) / (1.0 - knee);
++        lin = lin * ((m + (top - 1.0) * t * t) / m);
++    }
++    var nits = min(lin * u.paper_nits, vec3<f32>(u.peak_nits));
++
++    if (u.format == 1u) {
++        // scRGB: linear Rec.709, 1.0 = 80 nits.
++        return vec4<f32>(nits / 80.0, 1.0);
++    }
++    // HDR10: Rec.709 -> Rec.2020 primaries, then ST.2084.
++    let to2020 = mat3x3<f32>(
++        vec3<f32>(0.6274040, 0.0690970, 0.0163916),
++        vec3<f32>(0.3292820, 0.9195400, 0.0880132),
++        vec3<f32>(0.0433136, 0.0113612, 0.8955950));
++    nits = max(to2020 * nits, vec3<f32>(0.0));
++    return vec4<f32>(pq_encode(nits), 1.0);
++}
++)";
++
++float effective_peak(const AuroraHdrSettings& s) noexcept {
++  if (s.peakNits > 0.f) {
++    return s.peakNits;
++  }
++  std::lock_guard lock(g_displayMutex);
++  return g_display.known && g_display.maxNits >= 100.f ? g_display.maxNits : 1000.f;
++}
++
++// SDR picture settings (any graphics API): the frame goes into an SDR texture, then this pass
++// writes it to the swapchain with gamma, contrast and saturation, before the F10 overlay.
++struct SdrGrade {
++  wgpu::BindGroupLayout layout;
++  wgpu::Buffer uniforms;
++  wgpu::RenderPipeline pipeline;
++  wgpu::TextureFormat pipelineFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Texture source;
++  wgpu::TextureView sourceView;
++  wgpu::BindGroup bindGroup;
++  uint32_t width = 0;
++  uint32_t height = 0;
++};
++SdrGrade g_grade;
++
++wgpu::BindGroupLayout make_layout() noexcept {
++  const std::array entries{
++      wgpu::BindGroupLayoutEntry{
++          .binding = 0,
++          .visibility = wgpu::ShaderStage::Fragment,
++          .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
++      },
++      wgpu::BindGroupLayoutEntry{
++          .binding = 1,
++          .visibility = wgpu::ShaderStage::Fragment,
++          .texture =
++              wgpu::TextureBindingLayout{
++                  .sampleType = wgpu::TextureSampleType::UnfilterableFloat,
++                  .viewDimension = wgpu::TextureViewDimension::e2D,
++              },
++      },
++  };
++  const wgpu::BindGroupLayoutDescriptor layoutDescriptor{
++      .label = "Picture layout",
++      .entryCount = entries.size(),
++      .entries = entries.data(),
++  };
++  return g_device.CreateBindGroupLayout(&layoutDescriptor);
++}
++
++wgpu::RenderPipeline make_pipeline(const wgpu::BindGroupLayout& layout, wgpu::TextureFormat format) noexcept {
++  wgpu::ShaderSourceWGSL source{};
++  source.code = kShaderSource;
++  const wgpu::ShaderModuleDescriptor moduleDescriptor{.nextInChain = &source, .label = "Picture module"};
++  const auto module = g_device.CreateShaderModule(&moduleDescriptor);
++  const wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor{
++      .bindGroupLayoutCount = 1,
++      .bindGroupLayouts = &layout,
++  };
++  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDescriptor);
++  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All}};
++  const wgpu::FragmentState fragment{
++      .module = module,
++      .entryPoint = "fs_main",
++      .targetCount = targets.size(),
++      .targets = targets.data(),
++  };
++  const wgpu::RenderPipelineDescriptor descriptor{
++      .label = "Picture pipeline",
++      .layout = pipelineLayout,
++      .vertex = wgpu::VertexState{.module = module, .entryPoint = "vs_main"},
++      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
++      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
++      .fragment = &fragment,
++  };
++  return g_device.CreateRenderPipeline(&descriptor);
++}
++
++bool picture_neutral(const AuroraHdrSettings& s) noexcept {
++  return std::abs(s.gamma - 2.2f) < 0.001f && std::abs(s.contrast - 1.f) < 0.001f &&
++         std::abs(s.saturation - 1.f) < 0.001f;
++}
++
++#if defined(_WIN32)
++using Microsoft::WRL::ComPtr;
++
++struct State {
++  HWND hwnd = nullptr;
++  ComPtr<IDXGIFactory2> factory;
++  ComPtr<ID3D11Device5> device;
++  ComPtr<ID3D11DeviceContext4> context;
++  ComPtr<IDXGISwapChain3> swapchain;
++  ComPtr<ID3D11Texture2D> backbuffer;
++  ComPtr<ID3D11Texture2D> shared;
++  HANDLE sharedHandle = nullptr;
++  ComPtr<ID3D11Fence> fence;  // D3D11 -> Dawn: the copy out of the shared texture is done
++  HANDLE fenceHandle = nullptr;
++  uint64_t fenceValue = 0;
++  // Dawn -> D3D11 fences, opened from the handles Dawn exports at the end of each access.
++  struct OpenedFence {
++    HANDLE handle = nullptr;
++    ComPtr<ID3D11Fence> fence;
++  };
++  std::array<OpenedFence, 4> dawnFences{};
++  size_t nextDawnFence = 0;
++  bool tearing = false;
++  uint32_t width = 0;
++  uint32_t height = 0;
++  AuroraHdrFormat format = AURORA_HDR_FORMAT_HDR10;
++
++  wgpu::SharedTextureMemory memory;
++  wgpu::Texture hdrTexture;
++  wgpu::TextureView hdrView;
++  wgpu::SharedFence importedFence;
++  bool accessOpen = false;
++  wgpu::Texture sdrTexture;
++  wgpu::TextureView sdrView;
++  wgpu::Buffer uniforms;
++  wgpu::BindGroupLayout layout;
++  wgpu::RenderPipeline pipeline;
++  wgpu::TextureFormat pipelineFormat = wgpu::TextureFormat::Undefined;
++  wgpu::BindGroup bindGroup;
++};
++State g_state;
++
++// Display state for Auto and the peak: refreshed at most once a second from the render thread
++// (and at each configure), cheap otherwise.
++uint64_t g_lastDisplayCheck = 0;
++HMONITOR g_lastMonitor = nullptr;
++ComPtr<IDXGIFactory1> g_displayFactory;
++
++HWND window_hwnd() noexcept {
++  SDL_Window* window = window::get_sdl_window();
++  if (window == nullptr) {
++    return nullptr;
++  }
++  return static_cast<HWND>(
++      SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
++}
++
++std::mutex g_refreshMutex;
++
++void refresh_display(bool force) noexcept {
++  std::lock_guard refreshLock(g_refreshMutex);
++  const uint64_t now = SDL_GetTicks();
++  HWND hwnd = window_hwnd();
++  if (hwnd == nullptr) {
++    return;
++  }
++  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
++  const bool stale = !g_displayFactory || !g_displayFactory->IsCurrent();
++  if (!force && !stale && monitor == g_lastMonitor && now - g_lastDisplayCheck < 1000) {
++    return;
++  }
++  if (!force && !stale && monitor == g_lastMonitor) {
++    g_lastDisplayCheck = now;
++    return;
++  }
++  g_lastDisplayCheck = now;
++  g_lastMonitor = monitor;
++  if (stale) {
++    g_displayFactory.Reset();
++    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&g_displayFactory)))) {
++      return;
++    }
++  }
++  AuroraHdrDisplayInfo info{};
++  ComPtr<IDXGIAdapter1> adapter;
++  for (UINT a = 0; !info.known && g_displayFactory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
++    ComPtr<IDXGIOutput> output;
++    for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
++      ComPtr<IDXGIOutput6> output6;
++      DXGI_OUTPUT_DESC1 desc{};
++      if (SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(&desc)) && desc.Monitor == monitor) {
++        info.known = true;
++        info.hdrEnabled = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
++        info.maxNits = desc.MaxLuminance;
++        info.maxFullFrameNits = desc.MaxFullFrameLuminance;
++        info.minNits = desc.MinLuminance;
++        break;
++      }
++    }
++  }
++  bool changed = false;
++  {
++    std::lock_guard lock(g_displayMutex);
++    changed = info.known != g_display.known || info.hdrEnabled != g_display.hdrEnabled ||
++              info.maxNits != g_display.maxNits;
++    g_display = info;
++  }
++  if (changed) {
++    Log.info("Display: {}, HDR {}, peak {} nits, full frame {} nits", info.known ? "found" : "unknown",
++             info.hdrEnabled ? "on" : "off", info.maxNits, info.maxFullFrameNits);
++  }
++}
++
++DXGI_FORMAT dxgi_format(AuroraHdrFormat format) noexcept {
++  return format == AURORA_HDR_FORMAT_SCRGB ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R10G10B10A2_UNORM;
++}
++wgpu::TextureFormat wgpu_format(AuroraHdrFormat format) noexcept {
++  return format == AURORA_HDR_FORMAT_SCRGB ? wgpu::TextureFormat::RGBA16Float : wgpu::TextureFormat::RGB10A2Unorm;
++}
++DXGI_COLOR_SPACE_TYPE color_space(AuroraHdrFormat format) noexcept {
++  return format == AURORA_HDR_FORMAT_SCRGB ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
++                                           : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
++}
++
++void release_textures() noexcept {
++  auto& s = g_state;
++  if (s.accessOpen && s.memory && s.hdrTexture) {
++    wgpu::SharedTextureMemoryEndAccessState state;
++    s.memory.EndAccess(s.hdrTexture, &state);
++  }
++  s.accessOpen = false;
++  s.bindGroup = {};
++  s.sdrView = {};
++  if (s.sdrTexture) {
++    s.sdrTexture.Destroy();
++  }
++  s.sdrTexture = {};
++  s.hdrView = {};
++  if (s.hdrTexture) {
++    s.hdrTexture.Destroy();
++  }
++  s.hdrTexture = {};
++  s.memory = {};
++  s.backbuffer.Reset();
++  s.shared.Reset();
++  if (s.sharedHandle != nullptr) {
++    CloseHandle(s.sharedHandle);
++    s.sharedHandle = nullptr;
++  }
++}
++
++void release_all() noexcept {
++  auto& s = g_state;
++  release_textures();
++  s.importedFence = {};
++  for (auto& opened : s.dawnFences) {
++    opened = {};
++  }
++  s.fence.Reset();
++  if (s.fenceHandle != nullptr) {
++    CloseHandle(s.fenceHandle);
++    s.fenceHandle = nullptr;
++  }
++  s.fenceValue = 0;
++  if (s.context) {
++    s.context->ClearState();
++    s.context->Flush();
++  }
++  s.swapchain.Reset();
++  s.context.Reset();
++  s.device.Reset();
++  s.factory.Reset();
++  s.hwnd = nullptr;
++  s.width = s.height = 0;
++}
++
++bool create_device() noexcept {
++  auto& s = g_state;
++  if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&s.factory)))) {
++    Log.error("CreateDXGIFactory2 failed");
++    return false;
++  }
++  // Same GPU as Dawn: match the PCI ids Dawn reports.
++  ComPtr<IDXGIAdapter1> chosen;
++  ComPtr<IDXGIAdapter1> adapter;
++  for (UINT i = 0; s.factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
++    DXGI_ADAPTER_DESC1 desc{};
++    adapter->GetDesc1(&desc);
++    if (desc.VendorId == g_adapterInfo.vendorID && desc.DeviceId == g_adapterInfo.deviceID) {
++      chosen = adapter;
++      break;
++    }
++  }
++  if (!chosen) {
++    Log.error("No DXGI adapter matches {:04x}:{:04x}", g_adapterInfo.vendorID, g_adapterInfo.deviceID);
++    return false;
++  }
++  constexpr std::array levels{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
++  ComPtr<ID3D11Device> device;
++  ComPtr<ID3D11DeviceContext> context;
++  HRESULT hr = D3D11CreateDevice(chosen.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                                 levels.data(), static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &device,
++                                 nullptr, &context);
++  if (FAILED(hr) || FAILED(device.As(&s.device)) || FAILED(context.As(&s.context))) {
++    Log.error("D3D11 device for HDR failed: {:08x}", static_cast<uint32_t>(hr));
++    return false;
++  }
++  ComPtr<IDXGIFactory5> factory5;
++  BOOL tearing = FALSE;
++  if (SUCCEEDED(s.factory.As(&factory5)) &&
++      SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing)))) {
++    s.tearing = tearing == TRUE;
++  }
++  // D3D11 -> Dawn fence.
++  if (FAILED(s.device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&s.fence))) ||
++      FAILED(s.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &s.fenceHandle))) {
++    Log.error("Shared D3D11 fence failed");
++    return false;
++  }
++  wgpu::SharedFenceDXGISharedHandleDescriptor fenceHandle;
++  fenceHandle.handle = s.fenceHandle;
++  wgpu::SharedFenceDescriptor fenceDescriptor{.nextInChain = &fenceHandle, .label = "HDR copy fence"};
++  s.importedFence = g_device.ImportSharedFence(&fenceDescriptor);
++  if (!s.importedFence) {
++    Log.error("Dawn could not import the HDR fence");
++    return false;
++  }
++  return true;
++}
++
++void ensure_pipeline(wgpu::TextureFormat format) noexcept {
++  auto& s = g_state;
++  if (!s.layout) {
++    const std::array entries{
++        wgpu::BindGroupLayoutEntry{
++            .binding = 0,
++            .visibility = wgpu::ShaderStage::Fragment,
++            .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
++        },
++        wgpu::BindGroupLayoutEntry{
++            .binding = 1,
++            .visibility = wgpu::ShaderStage::Fragment,
++            .texture =
++                wgpu::TextureBindingLayout{
++                    .sampleType = wgpu::TextureSampleType::UnfilterableFloat,
++                    .viewDimension = wgpu::TextureViewDimension::e2D,
++                },
++        },
++    };
++    const wgpu::BindGroupLayoutDescriptor layoutDescriptor{
++        .label = "HDR layout",
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    s.layout = g_device.CreateBindGroupLayout(&layoutDescriptor);
++    const wgpu::BufferDescriptor bufferDescriptor{
++        .label = "HDR uniforms",
++        .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
++        .size = sizeof(Uniforms),
++    };
++    s.uniforms = g_device.CreateBuffer(&bufferDescriptor);
++  }
++  if (s.pipeline && s.pipelineFormat == format) {
++    return;
++  }
++  wgpu::ShaderSourceWGSL source{};
++  source.code = kShaderSource;
++  const wgpu::ShaderModuleDescriptor moduleDescriptor{.nextInChain = &source, .label = "HDR module"};
++  const auto module = g_device.CreateShaderModule(&moduleDescriptor);
++  const wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor{
++      .bindGroupLayoutCount = 1,
++      .bindGroupLayouts = &s.layout,
++  };
++  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDescriptor);
++  const std::array targets{wgpu::ColorTargetState{.format = format, .writeMask = wgpu::ColorWriteMask::All}};
++  const wgpu::FragmentState fragment{
++      .module = module,
++      .entryPoint = "fs_main",
++      .targetCount = targets.size(),
++      .targets = targets.data(),
++  };
++  const wgpu::RenderPipelineDescriptor descriptor{
++      .label = "HDR pipeline",
++      .layout = pipelineLayout,
++      .vertex = wgpu::VertexState{.module = module, .entryPoint = "vs_main"},
++      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
++      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
++      .fragment = &fragment,
++  };
++  s.pipeline = g_device.CreateRenderPipeline(&descriptor);
++  s.pipelineFormat = format;
++}
++
++bool create_textures(uint32_t width, uint32_t height) noexcept {
++  auto& s = g_state;
++  HRESULT hr = s.swapchain->GetBuffer(0, IID_PPV_ARGS(&s.backbuffer));
++  if (FAILED(hr)) {
++    Log.error("HDR GetBuffer failed: {:08x}", static_cast<uint32_t>(hr));
++    return false;
++  }
++  const D3D11_TEXTURE2D_DESC desc{
++      .Width = width,
++      .Height = height,
++      .MipLevels = 1,
++      .ArraySize = 1,
++      .Format = dxgi_format(s.format),
++      .SampleDesc = {.Count = 1, .Quality = 0},
++      .Usage = D3D11_USAGE_DEFAULT,
++      .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
++      .CPUAccessFlags = 0,
++      .MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
++  };
++  ComPtr<IDXGIResource1> resource;
++  hr = s.device->CreateTexture2D(&desc, nullptr, &s.shared);
++  if (FAILED(hr) || FAILED(s.shared.As(&resource)) ||
++      FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
++                                          &s.sharedHandle))) {
++    Log.error("Shared HDR texture failed: {:08x}", static_cast<uint32_t>(hr));
++    return false;
++  }
++  wgpu::SharedTextureMemoryDXGISharedHandleDescriptor handleDescriptor;
++  handleDescriptor.handle = s.sharedHandle;
++  handleDescriptor.useKeyedMutex = false;
++  const wgpu::SharedTextureMemoryDescriptor memoryDescriptor{.nextInChain = &handleDescriptor,
++                                                             .label = "HDR shared memory"};
++  s.memory = g_device.ImportSharedTextureMemory(&memoryDescriptor);
++  if (!s.memory) {
++    Log.error("Dawn could not import the shared HDR texture");
++    return false;
++  }
++  const wgpu::TextureDescriptor hdrDescriptor{
++      .label = "HDR output",
++      .usage = wgpu::TextureUsage::RenderAttachment,
++      .dimension = wgpu::TextureDimension::e2D,
++      .size = {width, height, 1},
++      .format = wgpu_format(s.format),
++      .mipLevelCount = 1,
++      .sampleCount = 1,
++  };
++  s.hdrTexture = s.memory.CreateTexture(&hdrDescriptor);
++  if (!s.hdrTexture) {
++    Log.error("Dawn could not make the HDR texture");
++    return false;
++  }
++  s.hdrView = s.hdrTexture.CreateView();
++  const wgpu::TextureDescriptor sdrDescriptor{
++      .label = "HDR source (SDR)",
++      .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
++      .dimension = wgpu::TextureDimension::e2D,
++      .size = {width, height, 1},
++      .format = g_graphicsConfig.surfaceConfiguration.format,
++      .mipLevelCount = 1,
++      .sampleCount = 1,
++  };
++  s.sdrTexture = g_device.CreateTexture(&sdrDescriptor);
++  s.sdrView = s.sdrTexture.CreateView();
++  ensure_pipeline(wgpu_format(s.format));
++  const std::array entries{
++      wgpu::BindGroupEntry{.binding = 0, .buffer = s.uniforms, .size = sizeof(Uniforms)},
++      wgpu::BindGroupEntry{.binding = 1, .textureView = s.sdrView},
++  };
++  const wgpu::BindGroupDescriptor bindGroupDescriptor{
++      .label = "HDR bind group",
++      .layout = s.layout,
++      .entryCount = entries.size(),
++      .entries = entries.data(),
++  };
++  s.bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
++  return true;
++}
++
++void set_metadata() noexcept {
++  auto& s = g_state;
++  ComPtr<IDXGISwapChain4> swapchain4;
++  if (s.format != AURORA_HDR_FORMAT_HDR10 || FAILED(s.swapchain.As(&swapchain4))) {
++    return;
++  }
++  const AuroraHdrSettings current = settings();
++  const float peak = effective_peak(current);
++  // Rec.2020 primaries and D65 white, in units of 0.00002.
++  DXGI_HDR_METADATA_HDR10 metadata{};
++  metadata.RedPrimary[0] = 35400;
++  metadata.RedPrimary[1] = 14600;
++  metadata.GreenPrimary[0] = 8500;
++  metadata.GreenPrimary[1] = 39850;
++  metadata.BluePrimary[0] = 6550;
++  metadata.BluePrimary[1] = 2300;
++  metadata.WhitePoint[0] = 15635;
++  metadata.WhitePoint[1] = 16450;
++  metadata.MaxMasteringLuminance = static_cast<UINT>(peak);
++  metadata.MinMasteringLuminance = 1;  // 0.0001 nits
++  metadata.MaxContentLightLevel = static_cast<UINT16>(std::min(peak, 10000.f));
++  metadata.MaxFrameAverageLightLevel = static_cast<UINT16>(std::min(current.paperWhiteNits, peak));
++  swapchain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(metadata), &metadata);
++}
++#endif
++
++} // namespace
++
++bool active() noexcept { return g_active.load(std::memory_order_acquire); }
++
++bool features_supported(const wgpu::Adapter& adapter, wgpu::BackendType backend) noexcept {
++#if defined(_WIN32)
++  return backend == wgpu::BackendType::D3D12 &&
++         adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle) &&
++         adapter.HasFeature(wgpu::FeatureName::SharedFenceDXGISharedHandle);
++#else
++  (void)adapter;
++  (void)backend;
++  return false;
++#endif
++}
++
++void set_device_features(bool enabled) noexcept { g_deviceFeatures.store(enabled); }
++
++bool wanted() noexcept {
++  const AuroraHdrSettings current = settings();
++  if (current.mode == AURORA_HDR_MODE_OFF) {
++    g_status.store(AURORA_HDR_STATUS_OFF);
++    return false;
++  }
++  if (!g_deviceFeatures.load()) {
++    g_status.store(AURORA_HDR_STATUS_UNSUPPORTED);
++    return false;
++  }
++#if defined(_WIN32)
++  refresh_display(true);
++  if (current.mode == AURORA_HDR_MODE_AUTO) {
++    std::lock_guard lock(g_displayMutex);
++    if (!g_display.hdrEnabled) {
++      g_status.store(AURORA_HDR_STATUS_WAITING_DISPLAY);
++      return false;
++    }
++  }
++  if (g_status.load() == AURORA_HDR_STATUS_ERROR) {
++    return false;  // failed with these settings: stay SDR until they change
++  }
++  return true;
++#else
++  return false;
++#endif
++}
++
++bool configure(uint32_t width, uint32_t height) noexcept {
++#if defined(_WIN32)
++  auto& s = g_state;
++  const AuroraHdrSettings current = settings();
++  HWND hwnd = window_hwnd();
++  if (hwnd == nullptr || width == 0 || height == 0) {
++    return false;
++  }
++  if (s.swapchain && (s.hwnd != hwnd || s.format != current.format)) {
++    release_all();
++  }
++  if (!s.device && !create_device()) {
++    release_all();
++    g_active.store(false);
++    g_status.store(AURORA_HDR_STATUS_ERROR);
++    return false;
++  }
++  const UINT flags = s.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
++  if (!s.swapchain) {
++    s.format = current.format;
++    const DXGI_SWAP_CHAIN_DESC1 desc{
++        .Width = width,
++        .Height = height,
++        .Format = dxgi_format(s.format),
++        .Stereo = FALSE,
++        .SampleDesc = {.Count = 1, .Quality = 0},
++        .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
++        .BufferCount = 3,
++        .Scaling = DXGI_SCALING_STRETCH,
++        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
++        .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
++        .Flags = flags,
++    };
++    ComPtr<IDXGISwapChain1> swapchain1;
++    const HRESULT hr = s.factory->CreateSwapChainForHwnd(s.device.Get(), hwnd, &desc, nullptr, nullptr, &swapchain1);
++    if (FAILED(hr) || FAILED(swapchain1.As(&s.swapchain))) {
++      Log.error("HDR swapchain failed: {:08x}", static_cast<uint32_t>(hr));
++      release_all();
++      g_active.store(false);
++      g_status.store(AURORA_HDR_STATUS_ERROR);
++      return false;
++    }
++    s.factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
++    s.hwnd = hwnd;
++    UINT support = 0;
++    const auto space = color_space(s.format);
++    if (FAILED(s.swapchain->CheckColorSpaceSupport(space, &support)) ||
++        (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) == 0) {
++      Log.warn("Display does not report support for {} output; using it anyway",
++               s.format == AURORA_HDR_FORMAT_SCRGB ? "scRGB" : "HDR10");
++    }
++    if (FAILED(s.swapchain->SetColorSpace1(space))) {
++      Log.error("SetColorSpace1 failed");
++      release_all();
++      g_active.store(false);
++      g_status.store(AURORA_HDR_STATUS_ERROR);
++      return false;
++    }
++  } else if (s.width != width || s.height != height) {
++    release_textures();
++    s.context->ClearState();
++    s.context->Flush();
++    const HRESULT hr = s.swapchain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, flags);
++    if (FAILED(hr)) {
++      Log.error("HDR ResizeBuffers failed: {:08x}", static_cast<uint32_t>(hr));
++      release_all();
++      g_active.store(false);
++      g_status.store(AURORA_HDR_STATUS_ERROR);
++      return false;
++    }
++  }
++  if (!s.hdrTexture) {
++    if (!create_textures(width, height)) {
++      release_all();
++      g_active.store(false);
++      g_status.store(AURORA_HDR_STATUS_ERROR);
++      return false;
++    }
++  }
++  s.width = width;
++  s.height = height;
++  set_metadata();
++  if (!g_active.load()) {
++    Log.info("HDR output on: {}x{} {}", width, height, s.format == AURORA_HDR_FORMAT_SCRGB ? "scRGB" : "HDR10");
++  }
++  g_active.store(true, std::memory_order_release);
++  g_status.store(AURORA_HDR_STATUS_ACTIVE);
++  return true;
++#else
++  (void)width;
++  (void)height;
++  return false;
++#endif
++}
++
++void release() noexcept {
++#if defined(_WIN32)
++  if (g_active.load()) {
++    Log.info("HDR output off");
++  }
++  g_active.store(false, std::memory_order_release);
++  release_all();
++#endif
++}
++
++void shutdown() noexcept {
++  g_grade = {};
++#if defined(_WIN32)
++  release();
++  auto& s = g_state;
++  s.pipeline = {};
++  s.layout = {};
++  s.uniforms = {};
++  g_displayFactory.Reset();
++#endif
++}
++
++bool acquire(wgpu::TextureView& sdrView) noexcept {
++#if defined(_WIN32)
++  auto& s = g_state;
++  if (!g_active.load(std::memory_order_acquire) || !s.hdrTexture) {
++    return false;
++  }
++  if (!s.accessOpen) {
++    const uint64_t waitValue = s.fenceValue;
++    const wgpu::SharedTextureMemoryBeginAccessDescriptor begin{
++        .concurrentRead = false,
++        .initialized = true,
++        .fenceCount = 1,
++        .fences = &s.importedFence,
++        .signaledValueCount = 1,
++        .signaledValues = &waitValue,
++    };
++    if (!s.memory.BeginAccess(s.hdrTexture, &begin)) {
++      Log.warn("HDR BeginAccess failed");
++      return false;
++    }
++    s.accessOpen = true;
++  }
++  sdrView = s.sdrView;
++  return true;
++#else
++  (void)sdrView;
++  return false;
++#endif
++}
++
++void encode(const wgpu::CommandEncoder& encoder) noexcept {
++#if defined(_WIN32)
++  auto& s = g_state;
++  if (!s.accessOpen || !s.pipeline || !s.bindGroup) {
++    return;
++  }
++  const AuroraHdrSettings current = settings();
++  const Uniforms uniforms{
++      .peakNits = effective_peak(current),
++      .paperWhiteNits = std::max(current.paperWhiteNits, 1.f),
++      .gamma = current.gamma,
++      .contrast = current.contrast,
++      .saturation = current.saturation,
++      .highlights = current.highlights,
++      .format = s.format == AURORA_HDR_FORMAT_SCRGB ? 1u : 0u,
++      .pad = 0.f,
++  };
++  g_queue.WriteBuffer(s.uniforms, 0, &uniforms, sizeof(uniforms));
++  const std::array attachments{
++      wgpu::RenderPassColorAttachment{
++          .view = s.hdrView,
++          .loadOp = wgpu::LoadOp::Clear,
++          .storeOp = wgpu::StoreOp::Store,
++      },
++  };
++  const wgpu::RenderPassDescriptor descriptor{
++      .label = "HDR pass",
++      .colorAttachmentCount = attachments.size(),
++      .colorAttachments = attachments.data(),
++  };
++  const auto pass = encoder.BeginRenderPass(&descriptor);
++  pass.SetPipeline(s.pipeline);
++  pass.SetBindGroup(0, s.bindGroup, 0, nullptr);
++  pass.Draw(3);
++  pass.End();
++#else
++  (void)encoder;
++#endif
++}
++
++bool present(bool vsync) noexcept {
++#if defined(_WIN32)
++  auto& s = g_state;
++  if (!s.accessOpen || !s.swapchain) {
++    return false;
++  }
++  wgpu::SharedTextureMemoryEndAccessState state;
++  const bool ended = static_cast<bool>(s.memory.EndAccess(s.hdrTexture, &state));
++  s.accessOpen = false;
++  if (!ended) {
++    Log.warn("HDR EndAccess failed");
++    return false;
++  }
++  // Wait on the GPU for Dawn's work on the shared texture.
++  for (size_t i = 0; i < state.fenceCount; ++i) {
++    wgpu::SharedFenceDXGISharedHandleExportInfo handleInfo;
++    wgpu::SharedFenceExportInfo info{.nextInChain = &handleInfo};
++    state.fences[i].ExportInfo(&info);
++    if (info.type != wgpu::SharedFenceType::DXGISharedHandle || handleInfo.handle == nullptr) {
++      continue;
++    }
++    ID3D11Fence* fence = nullptr;
++    for (auto& opened : s.dawnFences) {
++      if (opened.handle == handleInfo.handle && opened.fence) {
++        fence = opened.fence.Get();
++        break;
++      }
++    }
++    if (fence == nullptr) {
++      auto& slot = s.dawnFences[s.nextDawnFence++ % s.dawnFences.size()];
++      slot = {};
++      if (FAILED(s.device->OpenSharedFence(handleInfo.handle, IID_PPV_ARGS(&slot.fence)))) {
++        Log.warn("Could not open Dawn's fence; skipping HDR frame");
++        return false;
++      }
++      slot.handle = handleInfo.handle;
++      fence = slot.fence.Get();
++    }
++    s.context->Wait(fence, state.signaledValues[i]);
++  }
++  s.context->CopyResource(s.backbuffer.Get(), s.shared.Get());
++  s.context->Signal(s.fence.Get(), ++s.fenceValue);
++  const UINT flags = !vsync && s.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0;
++  const HRESULT hr = s.swapchain->Present(vsync ? 1 : 0, flags);
++  if (FAILED(hr)) {
++    Log.warn("HDR present failed: {:08x}", static_cast<uint32_t>(hr));
++    return false;
++  }
++  refresh_display(false);
++  // Settings or display changed what HDR should do: ask for a new configure.
++  const AuroraHdrSettings current = settings();
++  bool displayHdr = true;
++  {
++    std::lock_guard lock(g_displayMutex);
++    displayHdr = g_display.hdrEnabled;
++  }
++  if (current.mode == AURORA_HDR_MODE_OFF || (current.mode == AURORA_HDR_MODE_AUTO && !displayHdr) ||
++      current.format != s.format) {
++    window::push_custom_event(window::CustomEvent::RefreshSurface);
++  }
++  return true;
++#else
++  (void)vsync;
++  return false;
++#endif
++}
++
++bool sdr_grade_acquire(uint32_t width, uint32_t height, wgpu::TextureView& sourceView) noexcept {
++  if (active() || width == 0 || height == 0 || picture_neutral(settings())) {
++    return false;
++  }
++  auto& g = g_grade;
++  const auto format = g_graphicsConfig.surfaceConfiguration.format;
++  if (!g.layout) {
++    g.layout = make_layout();
++    const wgpu::BufferDescriptor bufferDescriptor{
++        .label = "Picture uniforms",
++        .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
++        .size = sizeof(Uniforms),
++    };
++    g.uniforms = g_device.CreateBuffer(&bufferDescriptor);
++  }
++  if (!g.pipeline || g.pipelineFormat != format) {
++    g.pipeline = make_pipeline(g.layout, format);
++    g.pipelineFormat = format;
++    g.source = {};
++  }
++  if (!g.source || g.width != width || g.height != height) {
++    const wgpu::TextureDescriptor descriptor{
++        .label = "Picture source (SDR)",
++        .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding,
++        .dimension = wgpu::TextureDimension::e2D,
++        .size = {width, height, 1},
++        .format = format,
++        .mipLevelCount = 1,
++        .sampleCount = 1,
++    };
++    g.source = g_device.CreateTexture(&descriptor);
++    g.sourceView = g.source.CreateView();
++    const std::array entries{
++        wgpu::BindGroupEntry{.binding = 0, .buffer = g.uniforms, .size = sizeof(Uniforms)},
++        wgpu::BindGroupEntry{.binding = 1, .textureView = g.sourceView},
++    };
++    const wgpu::BindGroupDescriptor bindGroupDescriptor{
++        .label = "Picture bind group",
++        .layout = g.layout,
++        .entryCount = entries.size(),
++        .entries = entries.data(),
++    };
++    g.bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
++    g.width = width;
++    g.height = height;
++  }
++  sourceView = g.sourceView;
++  return true;
++}
++
++void sdr_grade_encode(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& target) noexcept {
++  auto& g = g_grade;
++  if (!g.pipeline || !g.bindGroup) {
++    return;
++  }
++  const AuroraHdrSettings current = settings();
++  const Uniforms uniforms{
++      .peakNits = 100.f,
++      .paperWhiteNits = 100.f,
++      .gamma = current.gamma,
++      .contrast = current.contrast,
++      .saturation = current.saturation,
++      .highlights = 0.f,
++      .format = 2u,
++      .pad = 0.f,
++  };
++  g_queue.WriteBuffer(g.uniforms, 0, &uniforms, sizeof(uniforms));
++  const std::array attachments{
++      wgpu::RenderPassColorAttachment{
++          .view = target,
++          .loadOp = wgpu::LoadOp::Clear,
++          .storeOp = wgpu::StoreOp::Store,
++      },
++  };
++  const wgpu::RenderPassDescriptor descriptor{
++      .label = "Picture pass",
++      .colorAttachmentCount = attachments.size(),
++      .colorAttachments = attachments.data(),
++  };
++  const auto pass = encoder.BeginRenderPass(&descriptor);
++  pass.SetPipeline(g.pipeline);
++  pass.SetBindGroup(0, g.bindGroup, 0, nullptr);
++  pass.Draw(3);
++  pass.End();
++}
++
++void poll_sdr() noexcept {
++#if defined(_WIN32)
++  if (g_active.load(std::memory_order_acquire) || !g_deviceFeatures.load()) {
++    return;
++  }
++  const AuroraHdrSettings current = settings();
++  if (current.mode != AURORA_HDR_MODE_AUTO || g_status.load() == AURORA_HDR_STATUS_ERROR) {
++    return;
++  }
++  refresh_display(false);
++  bool displayHdr = false;
++  {
++    std::lock_guard lock(g_displayMutex);
++    displayHdr = g_display.hdrEnabled;
++  }
++  if (displayHdr) {
++    window::push_custom_event(window::CustomEvent::RefreshSurface);
++  }
++#endif
++}
++
++void set_settings(const AuroraHdrSettings& value) noexcept {
++  AuroraHdrSettings clean = value;
++  clean.peakNits = clean.peakNits <= 0.f ? 0.f : std::clamp(clean.peakNits, 100.f, 10000.f);
++  clean.paperWhiteNits = std::clamp(clean.paperWhiteNits, 40.f, 1000.f);
++  clean.gamma = std::clamp(clean.gamma, 1.6f, 3.0f);
++  clean.contrast = std::clamp(clean.contrast, 0.5f, 1.5f);
++  clean.saturation = std::clamp(clean.saturation, 0.f, 2.f);
++  clean.highlights = std::clamp(clean.highlights, 0.f, 1.f);
++  bool refresh = false;
++  {
++    std::lock_guard lock(g_settingsMutex);
++    refresh = clean.mode != g_settings.mode || clean.format != g_settings.format ||
++              clean.peakNits != g_settings.peakNits;
++    g_settings = clean;
++  }
++  if (refresh) {
++    if (g_status.load() == AURORA_HDR_STATUS_ERROR) {
++      g_status.store(AURORA_HDR_STATUS_OFF);  // new settings: try again
++    }
++    if (window::get_sdl_window() != nullptr) {
++      window::push_custom_event(window::CustomEvent::RefreshSurface);
++    }
++  }
++}
++
++AuroraHdrSettings settings() noexcept {
++  std::lock_guard lock(g_settingsMutex);
++  return g_settings;
++}
++
++AuroraHdrStatus status() noexcept {
++  const AuroraHdrSettings current = settings();
++  if (current.mode == AURORA_HDR_MODE_OFF) {
++    return AURORA_HDR_STATUS_OFF;
++  }
++  if (!g_deviceFeatures.load()) {
++    return AURORA_HDR_STATUS_UNSUPPORTED;
++  }
++  return g_status.load();
++}
++
++AuroraHdrDisplayInfo display_info() noexcept {
++#if defined(_WIN32)
++  refresh_display(false);
++#endif
++  std::lock_guard lock(g_displayMutex);
++  return g_display;
++}
++
++} // namespace aurora::webgpu::hdr
++
++void aurora_set_hdr(const AuroraHdrSettings* settings) {
++  if (settings != nullptr) {
++    aurora::webgpu::hdr::set_settings(*settings);
++  }
++}
++AuroraHdrStatus aurora_get_hdr_status() { return aurora::webgpu::hdr::status(); }
++AuroraHdrDisplayInfo aurora_get_hdr_display_info() { return aurora::webgpu::hdr::display_info(); }
+diff --git a/lib/webgpu/hdr.hpp b/lib/webgpu/hdr.hpp
+new file mode 100644
+index 0000000..d9a16d5
+--- /dev/null
++++ b/lib/webgpu/hdr.hpp
+@@ -0,0 +1,51 @@
++#pragma once
++
++// HDR output (LifeKing). Dawn's surfaces present SDR only (Dawn has no HDR colour space on D3D12 or
++// Vulkan), so for HDR the frame goes another way, on Windows with the D3D12 backend:
++//   1. everything renders as before (EFB copy, overlays, ImGui) into an SDR texture of the surface
++//      format, so the picture, the UI, frame interpolation, normal maps and texture packs do not change;
++//   2. one more pass turns that SDR picture into HDR (inverse tone mapping, settings below) and writes
++//      it into a texture shared with Direct3D 11 (DXGI NT handle, synchronized with shared fences);
++//   3. a D3D11 flip-model swapchain on the same window (HDR10: R10G10B10A2 + ST.2084/Rec.2020, or
++//      scRGB: R16G16B16A16F + linear Rec.709) gets a copy of it and presents it.
++// While HDR is active Dawn's own surface stays unconfigured (one swapchain per window).
++
++#include <aurora/aurora.h>
++
++#include "wgpu.hpp"
++
++#include <cstdint>
++
++namespace aurora::webgpu::hdr {
++
++// True while HDR replaces Dawn's surface. Read on the render thread.
++bool active() noexcept;
++// Whether HDR should replace Dawn's surface now (settings, backend, display). Called before a
++// (re)configure.
++bool wanted() noexcept;
++// Device features HDR needs; gpu.cpp asks for them at device creation when the adapter has them.
++bool features_supported(const wgpu::Adapter& adapter, wgpu::BackendType backend) noexcept;
++void set_device_features(bool enabled) noexcept;
++// Creates or resizes the HDR swapchain. False (and HDR stays off) when it cannot.
++bool configure(uint32_t width, uint32_t height) noexcept;
++// Frees the HDR swapchain and its textures. Call with the GPU idle.
++void release() noexcept;
++void shutdown() noexcept;
++
++// Per present, on the render thread: the SDR target to render into, then the HDR pass, then the present.
++bool acquire(wgpu::TextureView& sdrView) noexcept;
++void encode(const wgpu::CommandEncoder& encoder) noexcept;
++bool present(bool vsync) noexcept;
++// SDR picture settings (gamma, contrast, saturation; any graphics API, HDR off): when they are not
++// neutral, the frame renders into sourceView and sdr_grade_encode writes it to the swapchain view.
++bool sdr_grade_acquire(uint32_t width, uint32_t height, wgpu::TextureView& sourceView) noexcept;
++void sdr_grade_encode(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& target) noexcept;
++// After an SDR present: in Auto, asks for a reconfigure once the display turns HDR on.
++void poll_sdr() noexcept;
++
++void set_settings(const AuroraHdrSettings& settings) noexcept;
++AuroraHdrSettings settings() noexcept;
++AuroraHdrStatus status() noexcept;
++AuroraHdrDisplayInfo display_info() noexcept;
++
++} // namespace aurora::webgpu::hdr
 diff --git a/lib/window.cpp b/lib/window.cpp
 index 643a02b..00c1467 100644
 --- a/lib/window.cpp
