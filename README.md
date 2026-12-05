@@ -80,6 +80,11 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   - **Contact shadows**: small sharp shadows from the sun where the game's own shadows miss them (feet,
     objects on tables, corners, door niches). Strength and length.
   - **Sun rays**: shafts of light from the bright sky, from the side of the sun (strength, length).
+  - **Upscaling: AMD FSR 1** (EASU + RCAS sharpening, MIT): when Display > Resolution is lower than the
+    window (for example Native 1x or 2x on a 4K screen), a sharper upscale than the plain scaler.
+    FSR 3.1, FSR 4 and DLSS are not included: they need motion vectors that the Wii renderer does not
+    make, a native Direct3D 12 / Vulkan device (the port draws through WebGPU), and AMD's and NVIDIA's
+    upscaler DLLs are licensed in binary form only, which GPL-3 does not allow in this repository.
 - **Photo mode (test)** *(in development)*: **F12** hides the game's menus and text and blocks the game
   controls (a small panel shows the options; Esc or F12 leaves). **F11** saves the picture, with every
   effect and without the F10 menu or the panel, as a PNG in the `screenshots` folder next to

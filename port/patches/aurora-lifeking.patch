@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..936d611 100644
+index 0f2a02a..e02038f 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,128 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,130 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -159,6 +159,8 @@ index 0f2a02a..936d611 100644
 +  float sunRaysStrength;    // 0..1
 +  float sunRaysLength;      // 0..1
 +  bool photoHideUi;         // photo mode: show the 3D scene without the game's menus and text
++  int upscaler;             // 0 = the game's scaler, 1 = AMD FSR 1 (EASU + RCAS) when the picture is smaller than the window
++  float fsrSharpness;       // FSR 1 RCAS: 0..1 (1 = the most)
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -322,7 +324,7 @@ index 9ea4d3f..2a5b762 100644
  s32 PADGetNativeButtonPressed(u32 port);
  /* Returns the first native axis which is currently pulled halfway or more */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..b8c6b13 100644
+index d08aa8d..c6fae71 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
 @@ -20,7 +20,13 @@
@@ -386,7 +388,7 @@ index d08aa8d..b8c6b13 100644
            ZoneScopedN("Acquire texture");
            wgpu::SurfaceTexture surfaceTexture;
            const uint64_t acquireStart = gfx::presentation::now_nanos();
-@@ -568,17 +584,40 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -568,17 +584,47 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          }
        }
  
@@ -419,18 +421,25 @@ index d08aa8d..b8c6b13 100644
 +          const auto aaSource = webgpu::aa::apply(encoder, celShaded, gameSource, celScene);
 +          // LifeKing post effects (sharpening...; lib/webgpu/post.hpp; off: aaSource itself).
 +          const auto celSource = webgpu::post::apply(encoder, aaSource, gameSource, celScene);
-+          // LifeKing screenshots (photo mode): the game picture as it is now.
++          // LifeKing AMD FSR 1 upscaling to the window size (off or not smaller: celSource itself).
++          const auto fsrSource = webgpu::post::upscale(encoder, celSource, viewport);
++          // LifeKing screenshots (photo mode): the game picture as it is now, at its render size
++          // (debug AURORA_AUTOSHOT_UPSCALED=1: at the window size, after FSR).
 +          if (finalPresent) {
-+            webgpu::shot::encode(encoder, celSource);
++            static const bool shotUpscaled = [] {
++              const char* v = std::getenv("AURORA_AUTOSHOT_UPSCALED");
++              return v != nullptr && v[0] == '1';
++            }();
++            webgpu::shot::encode(encoder, shotUpscaled ? fsrSource : celSource);
 +          }
-+          presentBindGroup = upscale_presentation(encoder, celSource, viewport, metalfxEnabled);
++          presentBindGroup = upscale_presentation(encoder, fsrSource, viewport, metalfxEnabled);
            if (!presentBindGroup) {
 -            const auto& resampledSource = webgpu::resample_present_source(encoder, viewport, presentSource);
-+            const auto& resampledSource = webgpu::resample_present_source(encoder, viewport, celSource);
++            const auto& resampledSource = webgpu::resample_present_source(encoder, viewport, fsrSource);
              presentBindGroup = webgpu::create_copy_bind_group(resampledSource);
            }
          }
-@@ -586,7 +625,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -586,7 +632,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          {
            const std::array attachments{
                wgpu::RenderPassColorAttachment{
@@ -439,7 +448,7 @@ index d08aa8d..b8c6b13 100644
                    .loadOp = wgpu::LoadOp::Clear,
                    .storeOp = wgpu::StoreOp::Store,
                },
-@@ -625,6 +664,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -625,6 +671,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            pass.End();
          }
@@ -449,7 +458,7 @@ index d08aa8d..b8c6b13 100644
  
          {
            const std::array attachments{
-@@ -648,6 +690,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -648,6 +697,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
            imgui::render(pass, imguiDrawData);
            pass.End();
          }
@@ -459,7 +468,7 @@ index d08aa8d..b8c6b13 100644
        } else if (show) {
          Log.info("Skipping present; window not presentable");
        }
-@@ -661,6 +706,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -661,6 +713,9 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          ZoneScopedN("Queue Submit");
          g_queue.Submit(1, &buffer);
        }
@@ -469,7 +478,7 @@ index d08aa8d..b8c6b13 100644
  
        if (g_metalfxPendingOutput) {
          if (!g_metalfxPendingOutput->end_output()) metalfx_failed(g_metalfxPendingOutput->error());
-@@ -677,7 +725,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -677,7 +732,11 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
  
            if (window::is_presentable()) {
              const uint64_t presentStart = gfx::presentation::now_nanos();
@@ -482,7 +491,7 @@ index d08aa8d..b8c6b13 100644
              surfaceWaitNanos += gfx::presentation::now_nanos() - presentStart;
            }
          }
-@@ -688,6 +740,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
+@@ -688,6 +747,12 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
          if (status) {
            gfx::after_present();
            gfx::presentation::record_present(false);
@@ -495,7 +504,7 @@ index d08aa8d..b8c6b13 100644
          } else {
            Log.warn("Surface present failed");
            webgpu::release_surface();
-@@ -791,6 +849,21 @@ void end_frame() noexcept {
+@@ -791,6 +856,21 @@ void end_frame() noexcept {
  } // namespace
  } // namespace aurora
  
@@ -6071,10 +6080,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..7b4094a
+index 0000000..2fff396
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1390 @@
+@@ -0,0 +1,1629 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6085,6 +6094,8 @@ index 0000000..7b4094a
 +//   - Bloom: soft threshold, mip chain (13-tap down, tent up, as in "Next generation post
 +//     processing in Call of Duty: Advanced Warfare", Jimenez 2014), screen blend in linear light.
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
++//   - Upscaling: AMD FidelityFX Super Resolution 1 (MIT): EASU edge-adaptive upscale + RCAS, a port
++//     of ffx_fsr1.h (FidelityFX SDK v2.4.0, fp32 path) to WGSL.
 +// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
 +
 +#include "post.hpp"
@@ -6700,6 +6711,169 @@ index 0000000..7b4094a
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// FSR 1 (AMD FidelityFX Super Resolution 1.0, MIT licence, (c) Advanced Micro Devices), from
++// ffx_fsr1.h: ffxFsrEasuFloat with its 12 taps loaded one by one (no gather), and ffxFsrRcasFloat.
++struct EasuUniforms {
++  float scale[4];  // input / output size x, y; input size x, y
++};
++static_assert(sizeof(EasuUniforms) == 16);
++
++constexpr std::string_view kEasuShader = R"(
++struct EasuUniforms { scale: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: EasuUniforms;
++@group(0) @binding(1) var src_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn tap_load(p: vec2<i32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(src_tex));
++    return textureLoad(src_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
++fn luma2(c: vec3<f32>) -> f32 { return c.b * 0.5 + (c.r * 0.5 + c.g); }
++
++fn easu_set(dir: ptr<function, vec2<f32>>, len: ptr<function, f32>, w: f32,
++            lA: f32, lB: f32, lC: f32, lD: f32, lE: f32) {
++    let dc = lD - lC;
++    let cb = lC - lB;
++    var lenX = 1.0 / max(max(abs(dc), abs(cb)), 1e-8);
++    let dirX = lD - lB;
++    lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
++    lenX *= lenX;
++    let ec = lE - lC;
++    let ca = lC - lA;
++    var lenY = 1.0 / max(max(abs(ec), abs(ca)), 1e-8);
++    let dirY = lE - lA;
++    lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
++    lenY *= lenY;
++    *dir += vec2<f32>(dirX, dirY) * w;
++    *len += (lenX + lenY) * w;
++}
++
++fn easu_tap(aC: ptr<function, vec3<f32>>, aW: ptr<function, f32>, off: vec2<f32>, dir: vec2<f32>,
++            len: vec2<f32>, lob: f32, clp: f32, c: vec3<f32>) {
++    var v = vec2<f32>(off.x * dir.x + off.y * dir.y, off.x * -dir.y + off.y * dir.x);
++    v *= len;
++    let d2 = min(v.x * v.x + v.y * v.y, clp);
++    var wB = 0.4 * d2 - 1.0;
++    var wA = lob * d2 - 1.0;
++    wB *= wB;
++    wA *= wA;
++    wB = 1.5625 * wB - 0.5625;
++    let w = wB * wA;
++    *aC += c * w;
++    *aW += w;
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    var pp = pos.xy * u.scale.xy - 0.5;
++    let fp = floor(pp);
++    pp -= fp;
++    let ip = vec2<i32>(fp);
++    let b = tap_load(ip + vec2<i32>(0, -1));
++    let c = tap_load(ip + vec2<i32>(1, -1));
++    let e = tap_load(ip + vec2<i32>(-1, 0));
++    let f = tap_load(ip);
++    let g = tap_load(ip + vec2<i32>(1, 0));
++    let h = tap_load(ip + vec2<i32>(2, 0));
++    let i = tap_load(ip + vec2<i32>(-1, 1));
++    let j = tap_load(ip + vec2<i32>(0, 1));
++    let k = tap_load(ip + vec2<i32>(1, 1));
++    let l = tap_load(ip + vec2<i32>(2, 1));
++    let n = tap_load(ip + vec2<i32>(0, 2));
++    let o = tap_load(ip + vec2<i32>(1, 2));
++    let bL = luma2(b); let cL = luma2(c); let eL = luma2(e); let fL = luma2(f);
++    let gL = luma2(g); let hL = luma2(h); let iL = luma2(i); let jL = luma2(j);
++    let kL = luma2(k); let lL = luma2(l); let nL = luma2(n); let oL = luma2(o);
++    var dir = vec2<f32>(0.0);
++    var len = 0.0;
++    easu_set(&dir, &len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);
++    easu_set(&dir, &len, pp.x * (1.0 - pp.y), cL, fL, gL, hL, kL);
++    easu_set(&dir, &len, (1.0 - pp.x) * pp.y, fL, iL, jL, kL, nL);
++    easu_set(&dir, &len, pp.x * pp.y, gL, jL, kL, lL, oL);
++    let dir2 = dir * dir;
++    var dirR = dir2.x + dir2.y;
++    let zro = dirR < (1.0 / 32768.0);
++    dirR = select(inverseSqrt(max(dirR, 1e-12)), 1.0, zro);
++    if (zro) {
++        dir.x = 1.0;
++    }
++    dir *= dirR;
++    len = len * 0.5;
++    len *= len;
++    let stretch = (dir.x * dir.x + dir.y * dir.y) / max(max(abs(dir.x), abs(dir.y)), 1e-8);
++    let len2 = vec2<f32>(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
++    let lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
++    let clp = 1.0 / lob;
++    let min4 = min(min(f, g), min(j, k));
++    let max4 = max(max(f, g), max(j, k));
++    var aC = vec3<f32>(0.0);
++    var aW = 0.0;
++    easu_tap(&aC, &aW, vec2<f32>(0.0, -1.0) - pp, dir, len2, lob, clp, b);
++    easu_tap(&aC, &aW, vec2<f32>(1.0, -1.0) - pp, dir, len2, lob, clp, c);
++    easu_tap(&aC, &aW, vec2<f32>(-1.0, 1.0) - pp, dir, len2, lob, clp, i);
++    easu_tap(&aC, &aW, vec2<f32>(0.0, 1.0) - pp, dir, len2, lob, clp, j);
++    easu_tap(&aC, &aW, vec2<f32>(0.0, 0.0) - pp, dir, len2, lob, clp, f);
++    easu_tap(&aC, &aW, vec2<f32>(-1.0, 0.0) - pp, dir, len2, lob, clp, e);
++    easu_tap(&aC, &aW, vec2<f32>(1.0, 1.0) - pp, dir, len2, lob, clp, k);
++    easu_tap(&aC, &aW, vec2<f32>(2.0, 1.0) - pp, dir, len2, lob, clp, l);
++    easu_tap(&aC, &aW, vec2<f32>(2.0, 0.0) - pp, dir, len2, lob, clp, h);
++    easu_tap(&aC, &aW, vec2<f32>(1.0, 0.0) - pp, dir, len2, lob, clp, g);
++    easu_tap(&aC, &aW, vec2<f32>(1.0, 2.0) - pp, dir, len2, lob, clp, o);
++    easu_tap(&aC, &aW, vec2<f32>(0.0, 2.0) - pp, dir, len2, lob, clp, n);
++    return vec4<f32>(min(max4, max(min4, aC / aW)), 1.0);
++}
++)";
++
++struct RcasUniforms {
++  float params[4];  // sharpness (exp2(-stops)), unused x3
++};
++static_assert(sizeof(RcasUniforms) == 16);
++
++constexpr std::string_view kRcasShader = R"(
++struct RcasUniforms { params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: RcasUniforms;
++@group(0) @binding(1) var src_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn px(p: vec2<i32>) -> vec3<f32> {
++    let size = vec2<i32>(textureDimensions(src_tex));
++    return textureLoad(src_tex, clamp(p, vec2<i32>(0), size - vec2<i32>(1)), 0).rgb;
++}
++fn luma2(c: vec3<f32>) -> f32 { return c.b * 0.5 + (c.r * 0.5 + c.g); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let sp = vec2<i32>(floor(pos.xy));
++    let b = px(sp + vec2<i32>(0, -1));
++    let d = px(sp + vec2<i32>(-1, 0));
++    let e = px(sp);
++    let f = px(sp + vec2<i32>(1, 0));
++    let h = px(sp + vec2<i32>(0, 1));
++    let bL = luma2(b); let dL = luma2(d); let eL = luma2(e); let fL = luma2(f); let hL = luma2(h);
++    let mn4 = min(min(b, d), min(f, h));
++    let mx4 = max(max(b, d), max(f, h));
++    let peak = vec2<f32>(1.0, -4.0);
++    let lower = clamp(eL / max(min(min(bL, dL), min(fL, hL)), 1e-8), 0.0, 1.0);
++    let hitMin = mn4 / max(4.0 * mx4, vec3<f32>(1e-8)) * lower;
++    let hitMax = (peak.x - mx4) / min(4.0 * mn4 + peak.y, vec3<f32>(-1e-8));
++    let lobe3 = max(-hitMin, hitMax);
++    let lobe = max(-(0.25 - 1.0 / 16.0), min(max(max(lobe3.r, lobe3.g), lobe3.b), 0.0)) * u.params.x;
++    let out = (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0);
++    return vec4<f32>(out, 1.0);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6784,6 +6958,16 @@ index 0000000..7b4094a
 +  wgpu::TextureFormat photoFormat = wgpu::TextureFormat::Undefined;
 +  wgpu::Buffer photoUiUniforms;
 +  Target photoOutput;
++  // FSR 1
++  wgpu::BindGroupLayout easuLayout;
++  wgpu::RenderPipeline easuPipeline;
++  wgpu::RenderPipeline rcasPipeline;
++  wgpu::TextureFormat fsrFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer easuUniforms;
++  wgpu::Buffer rcasUniforms;
++  Target easuOutput;
++  Target rcasOutput;
++  bool loggedFsr = false;
 +};
 +State g_state;
 +
@@ -7375,6 +7559,8 @@ index 0000000..7b4094a
 +  clean.contactLength = clampf(clean.contactLength, 0.1f, 4.f, 1.f);
 +  clean.sunRaysStrength = clampf(clean.sunRaysStrength, 0.f, 1.f, 0.5f);
 +  clean.sunRaysLength = clampf(clean.sunRaysLength, 0.f, 1.f, 0.5f);
++  clean.upscaler = clean.upscaler == 1 ? 1 : 0;
++  clean.fsrSharpness = clampf(clean.fsrSharpness, 0.f, 1.f, 0.5f);
 +  clean.bloomStrength = clampf(clean.bloomStrength, 0.f, 1.f, 0.4f);
 +  clean.bloomThreshold = clampf(clean.bloomThreshold, 0.f, 1.f, 0.6f);
 +  clean.bloomRadius = clampf(clean.bloomRadius, 0.f, 1.f, 0.5f);
@@ -7456,6 +7642,68 @@ index 0000000..7b4094a
 +  return s.photoOutput.as_source(original.sampler);
 +}
 +
++TextureWithSampler upscale(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
++                           const Viewport& viewport) noexcept {
++  const AuroraPostSettings current = settings();
++  if (current.upscaler != 1 || !source.view) {
++    return source;
++  }
++  const auto outW = static_cast<uint32_t>(std::max(0.f, std::round(viewport.width)));
++  const auto outH = static_cast<uint32_t>(std::max(0.f, std::round(viewport.height)));
++  const uint32_t inW = source.size.width;
++  const uint32_t inH = source.size.height;
++  // Only upscaling (EASU is not made to shrink), and not huge outputs.
++  if (inW < 4 || inH < 4 || outW <= inW || outH <= inH || outW > 16384 || outH > 16384) {
++    return source;
++  }
++  ensure_common();
++  auto& s = g_state;
++  if (!s.easuLayout) {
++    s.easuLayout = make_layout("FSR layout", std::array{uniform_entry(0), texture_entry(1)});
++    s.easuUniforms = make_uniforms("FSR EASU uniforms", sizeof(EasuUniforms));
++    s.rcasUniforms = make_uniforms("FSR RCAS uniforms", sizeof(RcasUniforms));
++  }
++  if (!s.easuPipeline || s.fsrFormat != source.format) {
++    s.easuPipeline = make_pipeline("FSR EASU pipeline", kEasuShader, s.easuLayout, source.format);
++    s.rcasPipeline = make_pipeline("FSR RCAS pipeline", kRcasShader, s.easuLayout, source.format);
++    s.fsrFormat = source.format;
++  }
++  s.easuOutput.ensure("FSR EASU output", outW, outH, source.format);
++  const bool sharpen = current.fsrSharpness > 0.f;
++  if (sharpen) {
++    s.rcasOutput.ensure("FSR RCAS output", outW, outH, source.format);
++  }
++  if (!s.loggedFsr) {
++    s.loggedFsr = true;
++    Log.info("FSR 1 on: {}x{} -> {}x{}", inW, inH, outW, outH);
++  }
++  const EasuUniforms easu{.scale = {static_cast<float>(inW) / static_cast<float>(outW),
++                                    static_cast<float>(inH) / static_cast<float>(outH), static_cast<float>(inW),
++                                    static_cast<float>(inH)}};
++  g_queue.WriteBuffer(s.easuUniforms, 0, &easu, sizeof(easu));
++  draw_fullscreen(encoder, "FSR EASU pass", s.easuOutput.view, s.easuPipeline,
++                  make_bind_group("FSR EASU bind group", s.easuLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.easuUniforms,
++                                                           .size = sizeof(EasuUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = source.view},
++                                  }));
++  if (!sharpen) {
++    return s.easuOutput.as_source(source.sampler);
++  }
++  // RCAS sharpness: 0 stops = the most; 1 -> 0 stops, 0 -> 2 stops (then off at 0).
++  const RcasUniforms rcas{.params = {std::exp2(-2.f * (1.f - current.fsrSharpness)), 0.f, 0.f, 0.f}};
++  g_queue.WriteBuffer(s.rcasUniforms, 0, &rcas, sizeof(rcas));
++  draw_fullscreen(encoder, "FSR RCAS pass", s.rcasOutput.view, s.rcasPipeline,
++                  make_bind_group("FSR RCAS bind group", s.easuLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.rcasUniforms,
++                                                           .size = sizeof(RcasUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = s.easuOutput.view},
++                                  }));
++  return s.rcasOutput.as_source(source.sampler);
++}
++
 +void shutdown() noexcept { g_state = {}; }
 +
 +} // namespace aurora::webgpu::post
@@ -7467,10 +7715,10 @@ index 0000000..7b4094a
 +}
 diff --git a/lib/webgpu/post.hpp b/lib/webgpu/post.hpp
 new file mode 100644
-index 0000000..9162af8
+index 0000000..e716499
 --- /dev/null
 +++ b/lib/webgpu/post.hpp
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,35 @@
 +#pragma once
 +
 +// LifeKing post effects (lib/webgpu/post.cpp): sharpening and the other picture effects, after
@@ -7497,6 +7745,11 @@ index 0000000..9162af8
 +// the game drew its menus and text). Otherwise, or without a snapshot: original itself.
 +TextureWithSampler photo_source(const wgpu::CommandEncoder& encoder, const TextureWithSampler& original,
 +                                const gx::cel_scene::SceneFrame& scene) noexcept;
++
++// AMD FSR 1 (EASU, then RCAS) from source to the viewport size, when the setting is on and the
++// picture is smaller than the viewport. Otherwise: source itself.
++TextureWithSampler upscale(const wgpu::CommandEncoder& encoder, const TextureWithSampler& source,
++                           const Viewport& viewport) noexcept;
 +
 +void shutdown() noexcept;
 +
