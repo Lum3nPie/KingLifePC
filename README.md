@@ -65,6 +65,10 @@ in the patches of this branch but not yet in a tagged version. Features marked *
   start), SMAA (edge smoothing filter, a port of SMAA 1x "High"; menus and text stay sharp), and SSAO
   with strength, radius and softness. Menus and text are not darkened.
 - **Picture effects (test)** *(in development)*, in F10 > Effects, all off by default:
+  - **Colour grading**: exposure, temperature, tint, vibrance, shadows, highlights and film contrast,
+    six looks (Neutral, Warm storybook, Golden hour, Cool morning, Vivid, Soft film), and colour
+    look-up tables (LUT strip PNGs, 1024x32 or 4096x64 as made for ReShade) put in the `luts` folder
+    next to `Config.toml`. Menus and text are not graded unless you choose to.
   - **Sharpening**: AMD FidelityFX CAS (contrast adaptive sharpening), 0-100 %; menus and text stay
     as they are unless you choose to sharpen them too.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a

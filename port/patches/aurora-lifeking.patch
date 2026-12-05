@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..067fecc 100644
+index 0f2a02a..66ef393 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,95 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,107 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -126,6 +126,18 @@ index 0f2a02a..067fecc 100644
 +typedef struct {
 +  float sharpen;    // contrast adaptive sharpening (AMD CAS), 0..1, 0 = off
 +  bool sharpenUi;   // sharpen the menus and text too
++  // Colour grading (on the 3D scene; gradeUi: the menus and text too):
++  bool grade;
++  float gradeExposure;      // in stops, -2..2
++  float gradeTemperature;   // -1 (cooler) .. 1 (warmer)
++  float gradeTint;          // -1 (greener) .. 1 (more magenta)
++  float gradeVibrance;      // -1..1: saturation of the duller colours
++  float gradeShadows;       // -1 (deeper) .. 1 (lifted)
++  float gradeHighlights;    // -1 (softer) .. 1 (brighter)
++  float gradeFilm;          // 0..1: S-shaped film contrast curve
++  float gradeLutStrength;   // 0..1: mix of the colour look-up table
++  char gradeLutPath[512];   // UTF-8 path of a LUT strip PNG (N*N x N, N = 16..64), empty = none
++  bool gradeUi;
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -6030,21 +6042,28 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..18509ff
+index 0000000..5e1fe67
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,419 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
++//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
++//     optional colour look-up table (LUT strip PNG, as ReShade's LUT.fx uses).
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
 +// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
 +
 +#include "post.hpp"
 +#include "post_common.hpp"
 +
++#include "../gfx/png_io.hpp"
++
 +#include <algorithm>
 +#include <cmath>
++#include <cstring>
 +#include <mutex>
++#include <string>
++#include <vector>
 +
 +namespace aurora::webgpu::post {
 +namespace {
@@ -6115,6 +6134,78 @@ index 0000000..18509ff
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// Colour grading. Works on linear light (2.2 gamma of the game picture), then back to 2.2 gamma for
++// the film curve, vibrance and the LUT (LUTs are made on gamma-encoded pictures).
++struct GradeUniforms {
++  float wb[4];      // white balance gains r, g, b; exposure gain
++  float tone[4];    // shadows, highlights, film, vibrance
++  float lut[4];     // LUT size N (0 = none), strength, keep UI (1 = grade the UI too), unused
++};
++static_assert(sizeof(GradeUniforms) == 48);
++
++constexpr std::string_view kGradeShader = R"(
++struct GradeUniforms {
++    wb: vec4<f32>,
++    tone: vec4<f32>,
++    lut: vec4<f32>,
++};
++@group(0) @binding(0) var<uniform> u: GradeUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var lut_tex: texture_3d<f32>;
++@group(0) @binding(3) var lin: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    return fullscreen_vs(id);
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let p = vec2<i32>(floor(pos.xy));
++    let src = textureLoad(color_tex, p, 0);
++    var c = pow(max(src.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
++    // Exposure and white balance (gains in linear light).
++    c = c * u.wb.rgb * u.wb.w;
++    // Shadows: lift or deepen the dark part; highlights: brighten or soften the light part.
++    let y = luma(c);
++    let shadow_w = 1.0 - smoothstep(0.0, 0.35, y);
++    let high_w = smoothstep(0.2, 1.0, y);
++    c = c + vec3<f32>(u.tone.x * 0.05 * shadow_w);
++    c = c * (1.0 + u.tone.y * 0.35 * high_w);
++    c = max(c, vec3<f32>(0.0));
++    var g = pow(c, vec3<f32>(1.0 / 2.2));
++    // Film: an S curve around mid grey (blacks and whites stay where they are).
++    let s = clamp(g, vec3<f32>(0.0), vec3<f32>(1.0));
++    let curve = s * s * (3.0 - 2.0 * s);
++    g = mix(g, curve, u.tone.z * 0.6);
++    // Vibrance: more (or less) saturation where the colour is dull, skin and bright colours kept.
++    let mx = max(max(g.r, g.g), g.b);
++    let mn = min(min(g.r, g.g), g.b);
++    let sat = mx - mn;
++    let gy = luma(g);
++    let vib = u.tone.w * (1.0 - sat);
++    g = mix(vec3<f32>(gy), g, 1.0 + vib);
++    g = clamp(g, vec3<f32>(0.0), vec3<f32>(1.0));
++    // Colour look-up table (trilinear, texel centres).
++    if (u.lut.x > 1.5) {
++        let n = u.lut.x;
++        let coord = g * ((n - 1.0) / n) + 0.5 / n;
++        let graded = textureSampleLevel(lut_tex, lin, coord, 0.0).rgb;
++        g = mix(g, graded, u.lut.y);
++    }
++    var keep = 0.0;
++    if (u.lut.z < 0.5) {
++        keep = ui_mask(pos.xy);
++    }
++    return vec4<f32>(mix(g, src.rgb, keep), src.a);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6124,6 +6215,19 @@ index 0000000..18509ff
 +  wgpu::Buffer sharpenUniforms;
 +  Target sharpenOutput;
 +  bool loggedSharpen = false;
++  // Colour grading
++  wgpu::BindGroupLayout gradeLayout;
++  wgpu::RenderPipeline gradePipeline;
++  wgpu::TextureFormat gradeFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer gradeUniforms;
++  wgpu::Buffer gradeUiUniforms;
++  Target gradeOutput;
++  std::string lutPath;  // loaded (or tried) path
++  uint32_t lutSize = 0;  // 0 = none
++  wgpu::Texture lutTexture;
++  wgpu::TextureView lutView;
++  wgpu::TextureView lutDummyView;
++  bool loggedGrade = false;
 +};
 +State g_state;
 +
@@ -6132,6 +6236,131 @@ index 0000000..18509ff
 +  if (!s.uiUniforms) {
 +    s.uiUniforms = make_uniforms("Post UI uniforms", sizeof(UiUniforms));
 +  }
++}
++
++// A LUT strip: N tiles of N x N side by side (width N*N, height N); tile = blue, x = red, y = green.
++void load_lut(const std::string& path) {
++  auto& s = g_state;
++  s.lutPath = path;
++  s.lutSize = 0;
++  s.lutTexture = {};
++  s.lutView = {};
++  if (path.empty()) {
++    return;
++  }
++  const auto image = gfx::png::load_png_file(std::filesystem::u8path(path));
++  if (!image || image->format != wgpu::TextureFormat::RGBA8Unorm) {
++    Log.warn("Colour LUT not loaded (not a PNG?): {}", path);
++    return;
++  }
++  const uint32_t n = image->height;
++  if (n < 2 || n > 128 || image->width != n * n || image->data.size() < static_cast<size_t>(n) * n * n * 4) {
++    Log.warn("Colour LUT {} is {}x{}: a strip of N*N x N pixels is needed (for example 1024x32)", path,
++             image->width, image->height);
++    return;
++  }
++  std::vector<uint8_t> voxels(static_cast<size_t>(n) * n * n * 4);
++  const uint8_t* src = image->data.data();
++  for (uint32_t z = 0; z < n; ++z) {
++    for (uint32_t y = 0; y < n; ++y) {
++      std::memcpy(voxels.data() + ((static_cast<size_t>(z) * n + y) * n) * 4,
++                  src + (static_cast<size_t>(y) * n * n + static_cast<size_t>(z) * n) * 4, static_cast<size_t>(n) * 4);
++    }
++  }
++  const wgpu::TextureDescriptor descriptor{
++      .label = "Colour LUT",
++      .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
++      .dimension = wgpu::TextureDimension::e3D,
++      .size = {n, n, n},
++      .format = wgpu::TextureFormat::RGBA8Unorm,
++      .mipLevelCount = 1,
++      .sampleCount = 1,
++  };
++  s.lutTexture = g_device.CreateTexture(&descriptor);
++  const wgpu::TexelCopyTextureInfo destination{.texture = s.lutTexture};
++  const wgpu::TexelCopyBufferLayout layout{.offset = 0, .bytesPerRow = n * 4, .rowsPerImage = n};
++  const wgpu::Extent3D extent{n, n, n};
++  g_queue.WriteTexture(&destination, voxels.data(), voxels.size(), &layout, &extent);
++  s.lutView = s.lutTexture.CreateView();
++  s.lutSize = n;
++  Log.info("Colour LUT loaded: {} ({}^3)", path, n);
++}
++
++wgpu::TextureView lut_dummy() {
++  auto& s = g_state;
++  if (!s.lutDummyView) {
++    const wgpu::TextureDescriptor descriptor{
++        .label = "Colour LUT (none)",
++        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
++        .dimension = wgpu::TextureDimension::e3D,
++        .size = {1, 1, 1},
++        .format = wgpu::TextureFormat::RGBA8Unorm,
++        .mipLevelCount = 1,
++        .sampleCount = 1,
++    };
++    s.lutDummyView = g_device.CreateTexture(&descriptor).CreateView();
++  }
++  return s.lutDummyView;
++}
++
++TextureWithSampler apply_grade(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                               const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                               const AuroraPostSettings& current) {
++  auto& s = g_state;
++  if (!s.gradeLayout) {
++    const auto ui = ui_layout_entries();
++    wgpu::BindGroupLayoutEntry lutEntry = texture_entry(2, true);
++    lutEntry.texture.viewDimension = wgpu::TextureViewDimension::e3D;
++    s.gradeLayout = make_layout("Grade layout", std::array{uniform_entry(0), texture_entry(1), lutEntry,
++                                                           sampler_entry(3), ui[0], ui[1], ui[2]});
++    s.gradeUniforms = make_uniforms("Grade uniforms", sizeof(GradeUniforms));
++    s.gradeUiUniforms = make_uniforms("Grade UI uniforms", sizeof(UiUniforms));
++  }
++  if (!s.gradePipeline || s.gradeFormat != shown.format) {
++    s.gradePipeline = make_pipeline("Grade pipeline", with_ui(kGradeShader), s.gradeLayout, shown.format);
++    s.gradeFormat = shown.format;
++  }
++  const std::string lutPath(current.gradeLutPath, strnlen(current.gradeLutPath, sizeof(current.gradeLutPath)));
++  if (lutPath != s.lutPath) {
++    load_lut(lutPath);
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  s.gradeOutput.ensure("Grade output", w, h, shown.format);
++  if (!s.loggedGrade) {
++    s.loggedGrade = true;
++    Log.info("Colour grading on: picture {}x{}", w, h);
++  }
++  // White balance: a simple warm/cool and green/magenta gain pair, normalised to keep brightness.
++  const float t = current.gradeTemperature;
++  const float g = current.gradeTint;
++  float r = 1.f + 0.18f * t;
++  float gg = 1.f - 0.12f * g;
++  float b = 1.f - 0.18f * t;
++  const float norm = 1.f / (0.2126f * r + 0.7152f * gg + 0.0722f * b);
++  const GradeUniforms uniforms{
++      .wb = {r * norm, gg * norm, b * norm, std::exp2(current.gradeExposure)},
++      .tone = {current.gradeShadows, current.gradeHighlights, current.gradeFilm, current.gradeVibrance},
++      .lut = {static_cast<float>(s.lutSize), current.gradeLutStrength, current.gradeUi ? 1.f : 0.f, 0.f},
++  };
++  g_queue.WriteBuffer(s.gradeUniforms, 0, &uniforms, sizeof(uniforms));
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.gradeUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.gradeUiUniforms, original, scene);
++  draw_fullscreen(encoder, "Grade pass", s.gradeOutput.view, s.gradePipeline,
++                  make_bind_group("Grade bind group", s.gradeLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.gradeUniforms,
++                                                           .size = sizeof(GradeUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2,
++                                                           .textureView = s.lutSize ? s.lutView : lut_dummy()},
++                                      wgpu::BindGroupEntry{.binding = 3, .sampler = linear_sampler()},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  return s.gradeOutput.as_source(shown.sampler);
 +}
 +
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
@@ -6183,13 +6412,26 @@ index 0000000..18509ff
 +
 +void set_settings(const AuroraPostSettings& value) noexcept {
 +  AuroraPostSettings clean = value;
-+  clean.sharpen = std::isfinite(clean.sharpen) ? std::clamp(clean.sharpen, 0.f, 1.f) : 0.f;
++  const auto clampf = [](float v, float lo, float hi, float fallback) {
++    return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
++  };
++  clean.sharpen = clampf(clean.sharpen, 0.f, 1.f, 0.f);
++  clean.gradeExposure = clampf(clean.gradeExposure, -2.f, 2.f, 0.f);
++  clean.gradeTemperature = clampf(clean.gradeTemperature, -1.f, 1.f, 0.f);
++  clean.gradeTint = clampf(clean.gradeTint, -1.f, 1.f, 0.f);
++  clean.gradeVibrance = clampf(clean.gradeVibrance, -1.f, 1.f, 0.f);
++  clean.gradeShadows = clampf(clean.gradeShadows, -1.f, 1.f, 0.f);
++  clean.gradeHighlights = clampf(clean.gradeHighlights, -1.f, 1.f, 0.f);
++  clean.gradeFilm = clampf(clean.gradeFilm, 0.f, 1.f, 0.f);
++  clean.gradeLutStrength = clampf(clean.gradeLutStrength, 0.f, 1.f, 1.f);
++  clean.gradeLutPath[sizeof(clean.gradeLutPath) - 1] = '\0';
 +  {
 +    std::lock_guard lock(g_settingsMutex);
 +    g_settings = clean;
 +  }
 +  // The 3D-only effects need the scene snapshot to find the UI.
-+  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, clean.sharpen > 0.f && !clean.sharpenUi);
++  const bool sceneWanted = (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi);
++  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
 +}
 +
 +AuroraPostSettings settings() noexcept {
@@ -6205,6 +6447,9 @@ index 0000000..18509ff
 +  }
 +  ensure_common();
 +  TextureWithSampler result = shown;
++  if (current.grade) {
++    result = apply_grade(encoder, result, original, scene, current);
++  }
 +  if (current.sharpen > 0.f) {
 +    result = apply_sharpen(encoder, result, original, scene, current);
 +  }
