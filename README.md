@@ -75,6 +75,8 @@ in the patches of this branch but not yet in a tagged version. Features marked *
     fixed distance), with strength, focus range and an optional near blur. **Tilt-shift** mode blurs the
     top and bottom of the picture for a miniature look (centre and width of the sharp band). Menus and
     text stay sharp.
+  - **Bloom**: soft glow around the sky, the sun and bright walls (strength, threshold, radius). Menus and
+    text do not glow.
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
   "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.

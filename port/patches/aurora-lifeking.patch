@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..06416cc 100644
+index 0f2a02a..00c398f 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,117 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,121 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -148,6 +148,10 @@ index 0f2a02a..06416cc 100644
 +  bool dofNearBlur;         // blur what is nearer than the focus too
 +  float tiltCenter;         // tilt-shift: height of the sharp band, 0 = top .. 1 = bottom
 +  float tiltWidth;          // tilt-shift: height of the sharp band, 0..1 of the picture
++  bool bloom;               // glow around bright parts of the 3D scene
++  float bloomStrength;      // 0..1
++  float bloomThreshold;     // 0..1: brightness where the glow starts
++  float bloomRadius;        // 0..1: size of the glow
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -6052,15 +6056,17 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..bbecd6d
+index 0000000..9222767
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,682 @@
+@@ -0,0 +1,961 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
 +//     optional colour look-up table (LUT strip PNG, as ReShade's LUT.fx uses).
 +//   - Depth of field (from the scene depth, auto focus at the centre) or tilt-shift (miniature look).
++//   - Bloom: soft threshold, mip chain (13-tap down, tent up, as in "Next generation post
++//     processing in Call of Duty: Advanced Warfare", Jimenez 2014), screen blend in linear light.
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
 +// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
 +
@@ -6353,6 +6359,141 @@ index 0000000..bbecd6d
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// Bloom. Prefilter (half size): 4 bilinear taps, soft threshold on the brightest channel, the UI
++// left out. Down: 13-tap filter. Up: base + 3x3 tent of the smaller level. Composite: screen blend.
++struct BloomPrefilterUniforms {
++  float params[4];  // threshold, knee, unused x2
++};
++static_assert(sizeof(BloomPrefilterUniforms) == 16);
++
++constexpr std::string_view kBloomPrefilterShader = R"(
++struct BloomUniforms { params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: BloomUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let full = vec2<f32>(textureDimensions(color_tex));
++    let fp = pos.xy * 2.0;
++    let t = 1.0 / full;
++    var c = textureSampleLevel(color_tex, samp, (fp + vec2<f32>(-1.0, -1.0)) * t, 0.0).rgb;
++    c += textureSampleLevel(color_tex, samp, (fp + vec2<f32>(1.0, -1.0)) * t, 0.0).rgb;
++    c += textureSampleLevel(color_tex, samp, (fp + vec2<f32>(-1.0, 1.0)) * t, 0.0).rgb;
++    c += textureSampleLevel(color_tex, samp, (fp + vec2<f32>(1.0, 1.0)) * t, 0.0).rgb;
++    c = pow(max(c * 0.25, vec3<f32>(0.0)), vec3<f32>(2.2));
++    let ui = max(max(ui_mask(fp + vec2<f32>(-1.0, -1.0)), ui_mask(fp + vec2<f32>(1.0, -1.0))),
++                 max(ui_mask(fp + vec2<f32>(-1.0, 1.0)), ui_mask(fp + vec2<f32>(1.0, 1.0))));
++    let br = max(max(c.r, c.g), c.b);
++    let knee = u.params.y;
++    var soft = clamp(br - u.params.x + knee, 0.0, 2.0 * knee);
++    soft = soft * soft / (4.0 * knee + 1e-5);
++    let k = max(soft, br - u.params.x) / max(br, 1e-5);
++    return vec4<f32>(c * k * (1.0 - ui), 1.0);
++}
++)";
++
++constexpr std::string_view kBloomDownShader = R"(
++@group(0) @binding(0) var src_tex: texture_2d<f32>;
++@group(0) @binding(1) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn s(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(src_tex, samp, uv, 0.0).rgb; }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let src = vec2<f32>(textureDimensions(src_tex));
++    let t = 1.0 / src;
++    let uv = pos.xy * 2.0 * t;
++    let a = s(uv + t * vec2<f32>(-2.0, -2.0));
++    let b = s(uv + t * vec2<f32>(0.0, -2.0));
++    let c = s(uv + t * vec2<f32>(2.0, -2.0));
++    let d = s(uv + t * vec2<f32>(-2.0, 0.0));
++    let e = s(uv);
++    let f = s(uv + t * vec2<f32>(2.0, 0.0));
++    let g = s(uv + t * vec2<f32>(-2.0, 2.0));
++    let h = s(uv + t * vec2<f32>(0.0, 2.0));
++    let i = s(uv + t * vec2<f32>(2.0, 2.0));
++    let j = s(uv + t * vec2<f32>(-1.0, -1.0));
++    let k = s(uv + t * vec2<f32>(1.0, -1.0));
++    let l = s(uv + t * vec2<f32>(-1.0, 1.0));
++    let m = s(uv + t * vec2<f32>(1.0, 1.0));
++    var o = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
++    return vec4<f32>(o, 1.0);
++}
++)";
++
++struct BloomUpUniforms {
++  float params[4];  // weight of the smaller level, unused x3
++};
++static_assert(sizeof(BloomUpUniforms) == 16);
++
++constexpr std::string_view kBloomUpShader = R"(
++struct BloomUniforms { params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: BloomUniforms;
++@group(0) @binding(1) var base_tex: texture_2d<f32>;
++@group(0) @binding(2) var low_tex: texture_2d<f32>;
++@group(0) @binding(3) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++fn s(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(low_tex, samp, uv, 0.0).rgb; }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<f32>(textureDimensions(base_tex));
++    let uv = pos.xy / size;
++    let t = 1.0 / vec2<f32>(textureDimensions(low_tex));
++    var o = s(uv) * 4.0;
++    o += (s(uv + vec2<f32>(t.x, 0.0)) + s(uv - vec2<f32>(t.x, 0.0)) + s(uv + vec2<f32>(0.0, t.y)) + s(uv - vec2<f32>(0.0, t.y))) * 2.0;
++    o += s(uv + t) + s(uv - t) + s(uv + vec2<f32>(t.x, -t.y)) + s(uv + vec2<f32>(-t.x, t.y));
++    let base = textureLoad(base_tex, vec2<i32>(floor(pos.xy)), 0).rgb;
++    return vec4<f32>(base + o / 16.0 * u.params.x, 1.0);
++}
++)";
++
++struct BloomCompositeUniforms {
++  float params[4];  // strength, unused x3
++};
++static_assert(sizeof(BloomCompositeUniforms) == 16);
++
++constexpr std::string_view kBloomCompositeShader = R"(
++struct BloomUniforms { params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: BloomUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var bloom_tex: texture_2d<f32>;
++@group(0) @binding(3) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let full = vec2<f32>(textureDimensions(color_tex));
++    let glow = textureSampleLevel(bloom_tex, samp, pos.xy / full, 0.0).rgb * u.params.x;
++    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
++    let lin = pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
++    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - lin) * (vec3<f32>(1.0) - clamp(glow, vec3<f32>(0.0), vec3<f32>(1.0)));
++    let out = pow(lit, vec3<f32>(1.0 / 2.2));
++    return vec4<f32>(mix(out, c.rgb, ui_mask(pos.xy)), c.a);
++}
++)";
++
++constexpr int kBloomMaxLevels = 7;
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6391,6 +6532,24 @@ index 0000000..bbecd6d
 +  wgpu::TextureFormat dofFormat = wgpu::TextureFormat::Undefined;
 +  Target dofOutput;
 +  bool loggedDof = false;
++  // Bloom
++  wgpu::BindGroupLayout bloomPrefilterLayout;
++  wgpu::RenderPipeline bloomPrefilterPipeline;
++  wgpu::BindGroupLayout bloomDownLayout;
++  wgpu::RenderPipeline bloomDownPipeline;
++  wgpu::BindGroupLayout bloomUpLayout;
++  wgpu::RenderPipeline bloomUpPipeline;
++  wgpu::BindGroupLayout bloomCompositeLayout;
++  wgpu::RenderPipeline bloomCompositePipeline;
++  wgpu::TextureFormat bloomFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer bloomPrefilterUniforms;
++  wgpu::Buffer bloomUpUniforms;
++  wgpu::Buffer bloomCompositeUniforms;
++  wgpu::Buffer bloomUiUniforms;
++  Target bloomDown[kBloomMaxLevels];
++  Target bloomUp[kBloomMaxLevels];
++  Target bloomOutput;
++  bool loggedBloom = false;
 +};
 +State g_state;
 +
@@ -6626,6 +6785,123 @@ index 0000000..bbecd6d
 +  return s.dofOutput.as_source(shown.sampler);
 +}
 +
++TextureWithSampler apply_bloom(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                               const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                               const AuroraPostSettings& current) {
++  auto& s = g_state;
++  if (!scene.valid) {
++    return shown;  // 2D screens: no glow
++  }
++  constexpr auto kBloomTexFormat = wgpu::TextureFormat::RGBA16Float;
++  if (!s.bloomDownLayout) {
++    const auto ui = ui_layout_entries();
++    s.bloomPrefilterLayout = make_layout("Bloom prefilter layout",
++                                         std::array{uniform_entry(0), texture_entry(1, true), sampler_entry(2), ui[0],
++                                                    ui[1], ui[2]});
++    s.bloomPrefilterPipeline = make_pipeline("Bloom prefilter pipeline", with_ui(kBloomPrefilterShader),
++                                             s.bloomPrefilterLayout, kBloomTexFormat);
++    s.bloomDownLayout = make_layout("Bloom down layout", std::array{texture_entry(0, true), sampler_entry(1)});
++    s.bloomDownPipeline = make_pipeline("Bloom down pipeline", kBloomDownShader, s.bloomDownLayout, kBloomTexFormat);
++    s.bloomUpLayout = make_layout("Bloom up layout", std::array{uniform_entry(0), texture_entry(1),
++                                                                texture_entry(2, true), sampler_entry(3)});
++    s.bloomUpPipeline = make_pipeline("Bloom up pipeline", kBloomUpShader, s.bloomUpLayout, kBloomTexFormat);
++    s.bloomCompositeLayout =
++        make_layout("Bloom composite layout", std::array{uniform_entry(0), texture_entry(1), texture_entry(2, true),
++                                                         sampler_entry(3), ui[0], ui[1], ui[2]});
++    s.bloomPrefilterUniforms = make_uniforms("Bloom prefilter uniforms", sizeof(BloomPrefilterUniforms));
++    s.bloomUpUniforms = make_uniforms("Bloom up uniforms", sizeof(BloomUpUniforms));
++    s.bloomCompositeUniforms = make_uniforms("Bloom composite uniforms", sizeof(BloomCompositeUniforms));
++    s.bloomUiUniforms = make_uniforms("Bloom UI uniforms", sizeof(UiUniforms));
++  }
++  if (!s.bloomCompositePipeline || s.bloomFormat != shown.format) {
++    s.bloomCompositePipeline = make_pipeline("Bloom composite pipeline", with_ui(kBloomCompositeShader),
++                                             s.bloomCompositeLayout, shown.format);
++    s.bloomFormat = shown.format;
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  // Radius 0..1: 4 to 7 levels (the smallest level at least 4 pixels high).
++  int levels = 4 + static_cast<int>(std::lround(current.bloomRadius * 3.f));
++  uint32_t lw = (w + 1) / 2;
++  uint32_t lh = (h + 1) / 2;
++  int made = 0;
++  for (; made < levels && lw >= 4 && lh >= 4; ++made) {
++    s.bloomDown[made].ensure("Bloom down", lw, lh, kBloomTexFormat);
++    if (made + 1 < levels) {
++      s.bloomUp[made].ensure("Bloom up", lw, lh, kBloomTexFormat);
++    }
++    lw = (lw + 1) / 2;
++    lh = (lh + 1) / 2;
++  }
++  levels = made;
++  if (levels < 2) {
++    return shown;
++  }
++  s.bloomOutput.ensure("Bloom output", w, h, shown.format);
++  if (!s.loggedBloom) {
++    s.loggedBloom = true;
++    Log.info("Bloom on: picture {}x{}, {} levels", w, h, levels);
++  }
++  const wgpu::Sampler sampler = linear_sampler();
++  const float threshold = 0.15f + 0.8f * current.bloomThreshold;
++  const BloomPrefilterUniforms prefilter{.params = {threshold, std::max(0.05f, threshold * 0.5f), 0.f, 0.f}};
++  g_queue.WriteBuffer(s.bloomPrefilterUniforms, 0, &prefilter, sizeof(prefilter));
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.bloomUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.bloomUiUniforms, original, scene);
++  draw_fullscreen(encoder, "Bloom prefilter pass", s.bloomDown[0].view, s.bloomPrefilterPipeline,
++                  make_bind_group("Bloom prefilter bind group", s.bloomPrefilterLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.bloomPrefilterUniforms,
++                                                           .size = sizeof(BloomPrefilterUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .sampler = sampler},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  for (int i = 1; i < levels; ++i) {
++    draw_fullscreen(encoder, "Bloom down pass", s.bloomDown[i].view, s.bloomDownPipeline,
++                    make_bind_group("Bloom down bind group", s.bloomDownLayout,
++                                    std::array{
++                                        wgpu::BindGroupEntry{.binding = 0, .textureView = s.bloomDown[i - 1].view},
++                                        wgpu::BindGroupEntry{.binding = 1, .sampler = sampler},
++                                    }));
++  }
++  // The wider levels weigh a little less with a small radius.
++  const BloomUpUniforms up{.params = {0.6f + 0.4f * current.bloomRadius, 0.f, 0.f, 0.f}};
++  g_queue.WriteBuffer(s.bloomUpUniforms, 0, &up, sizeof(up));
++  for (int i = levels - 2; i >= 0; --i) {
++    const wgpu::TextureView& low = i == levels - 2 ? s.bloomDown[levels - 1].view : s.bloomUp[i + 1].view;
++    draw_fullscreen(encoder, "Bloom up pass", s.bloomUp[i].view, s.bloomUpPipeline,
++                    make_bind_group("Bloom up bind group", s.bloomUpLayout,
++                                    std::array{
++                                        wgpu::BindGroupEntry{.binding = 0, .buffer = s.bloomUpUniforms,
++                                                             .size = sizeof(BloomUpUniforms)},
++                                        wgpu::BindGroupEntry{.binding = 1, .textureView = s.bloomDown[i].view},
++                                        wgpu::BindGroupEntry{.binding = 2, .textureView = low},
++                                        wgpu::BindGroupEntry{.binding = 3, .sampler = sampler},
++                                    }));
++  }
++  // The sum of the levels is about "levels" times the prefiltered light.
++  const BloomCompositeUniforms composite{
++      .params = {current.bloomStrength * 2.5f / static_cast<float>(levels), 0.f, 0.f, 0.f}};
++  g_queue.WriteBuffer(s.bloomCompositeUniforms, 0, &composite, sizeof(composite));
++  draw_fullscreen(encoder, "Bloom composite pass", s.bloomOutput.view, s.bloomCompositePipeline,
++                  make_bind_group("Bloom composite bind group", s.bloomCompositeLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.bloomCompositeUniforms,
++                                                           .size = sizeof(BloomCompositeUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .textureView = s.bloomUp[0].view},
++                                      wgpu::BindGroupEntry{.binding = 3, .sampler = sampler},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  return s.bloomOutput.as_source(shown.sampler);
++}
++
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                                 const AuroraPostSettings& current) {
@@ -6693,6 +6969,9 @@ index 0000000..bbecd6d
 +  clean.dofFocusRange = clampf(clean.dofFocusRange, 0.f, 1.f, 0.3f);
 +  clean.tiltCenter = clampf(clean.tiltCenter, 0.f, 1.f, 0.55f);
 +  clean.tiltWidth = clampf(clean.tiltWidth, 0.f, 1.f, 0.25f);
++  clean.bloomStrength = clampf(clean.bloomStrength, 0.f, 1.f, 0.4f);
++  clean.bloomThreshold = clampf(clean.bloomThreshold, 0.f, 1.f, 0.6f);
++  clean.bloomRadius = clampf(clean.bloomRadius, 0.f, 1.f, 0.5f);
 +  clean.gradeLutPath[sizeof(clean.gradeLutPath) - 1] = '\0';
 +  {
 +    std::lock_guard lock(g_settingsMutex);
@@ -6700,7 +6979,8 @@ index 0000000..bbecd6d
 +  }
 +  // The 3D-only effects need the scene snapshot to find the UI.
 +  const bool sceneWanted =
-+      (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi) || clean.dof;
++      (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi) || clean.dof ||
++      (clean.bloom && clean.bloomStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
 +}
 +
@@ -6719,6 +6999,9 @@ index 0000000..bbecd6d
 +  TextureWithSampler result = shown;
 +  if (current.dof && current.dofStrength > 0.f) {
 +    result = apply_dof(encoder, result, original, scene, current);
++  }
++  if (current.bloom && current.bloomStrength > 0.f) {
++    result = apply_bloom(encoder, result, original, scene, current);
 +  }
 +  if (current.grade) {
 +    result = apply_grade(encoder, result, original, scene, current);
