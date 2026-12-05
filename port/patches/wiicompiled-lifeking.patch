@@ -18141,7 +18141,7 @@ index 926372f..3169452 100644
      return descriptor;
  }
 diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
-index 6c2083a..7b75908 100644
+index 6c2083a..b030cc6 100644
 --- a/runtime/src/settings_overlay.cpp
 +++ b/runtime/src/settings_overlay.cpp
 @@ -1,4 +1,13 @@
@@ -18596,7 +18596,7 @@ index 6c2083a..7b75908 100644
      default:
          return 0;
      }
-@@ -114,8 +489,620 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+@@ -114,8 +489,677 @@ bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
  bool g_vsync = RuntimeConfigFile::Vsync();
  bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
  bool g_showFps = RuntimeConfigFile::ShowFps(true);
@@ -18895,6 +18895,15 @@ index 6c2083a..7b75908 100644
 +    int gradeLutStrength = 100;
 +    std::string gradeLut;     // grade_lut: file name in the "luts" folder next to Config.toml
 +    bool gradeUi = false;
++    bool dof = false;         // dof
++    int dofMode = 0;          // dof_mode: 0 depth of field, 1 tilt-shift
++    int dofStrength = 50;     // dof_strength (percent)
++    bool dofAutoFocus = true; // dof_auto_focus
++    int dofFocusDistance = 20;// dof_focus_distance (world units)
++    int dofFocusRange = 30;   // dof_focus_range (percent)
++    bool dofNearBlur = false; // dof_near_blur
++    int tiltCenter = 55;      // tilt_center (percent of the height)
++    int tiltWidth = 25;       // tilt_width (percent of the height)
 +};
 +
 +int VideoPercent(const char* key, int fallback, int low, int high) {
@@ -18921,6 +18930,15 @@ index 6c2083a..7b75908 100644
 +    v.gradeLutStrength = VideoPercent("grade_lut_strength", 100, 0, 100);
 +    v.gradeLut = RuntimeConfigFile::VideoText("grade_lut", "");
 +    v.gradeUi = RuntimeConfigFile::VideoFlag("grade_ui", false);
++    v.dof = RuntimeConfigFile::VideoFlag("dof", false);
++    v.dofMode = VideoPercent("dof_mode", 0, 0, 1);
++    v.dofStrength = VideoPercent("dof_strength", 50, 0, 100);
++    v.dofAutoFocus = RuntimeConfigFile::VideoFlag("dof_auto_focus", true);
++    v.dofFocusDistance = VideoPercent("dof_focus_distance", 20, 1, 300);
++    v.dofFocusRange = VideoPercent("dof_focus_range", 30, 0, 100);
++    v.dofNearBlur = RuntimeConfigFile::VideoFlag("dof_near_blur", false);
++    v.tiltCenter = VideoPercent("tilt_center", 55, 0, 100);
++    v.tiltWidth = VideoPercent("tilt_width", 25, 0, 100);
 +    return v;
 +}
 +PostValues g_post = LoadPostValues();
@@ -18940,6 +18958,15 @@ index 6c2083a..7b75908 100644
 +        .gradeLutStrength = static_cast<float>(g_post.gradeLutStrength) / 100.0f,
 +        .gradeLutPath = {},
 +        .gradeUi = g_post.gradeUi,
++        .dof = g_post.dof,
++        .dofMode = g_post.dofMode,
++        .dofStrength = static_cast<float>(g_post.dofStrength) / 100.0f,
++        .dofAutoFocus = g_post.dofAutoFocus,
++        .dofFocusDistance = static_cast<float>(g_post.dofFocusDistance),
++        .dofFocusRange = static_cast<float>(g_post.dofFocusRange) / 100.0f,
++        .dofNearBlur = g_post.dofNearBlur,
++        .tiltCenter = static_cast<float>(g_post.tiltCenter) / 100.0f,
++        .tiltWidth = static_cast<float>(g_post.tiltWidth) / 100.0f,
 +    };
 +    if (!g_post.gradeLut.empty()) {
 +        const std::string path = RuntimeConfigFile::PathToUtf8(LutFolder() / std::filesystem::u8path(g_post.gradeLut));
@@ -19052,6 +19079,36 @@ index 6c2083a..7b75908 100644
 +    ImGui::SameLine();
 +    ImGui::TextDisabled("PNG strips of N*N x N pixels (for example 1024x32), as made for ReShade.");
 +    EffectCheckbox("Grade menus and text too", "grade_ui", g_post.gradeUi);
++    ImGui::EndDisabled();
++
++    ImGui::SeparatorText("Depth of field and tilt-shift");
++    EffectCheckbox("Depth of field / tilt-shift", "dof", g_post.dof);
++    ImGui::BeginDisabled(!g_post.dof);
++    if (ImGui::RadioButton("Depth of field", g_post.dofMode == 0)) {
++        g_post.dofMode = 0;
++        ApplyPost();
++        RuntimeConfigFile::SetVideoNumber("dof_mode", 0.0f);
++    }
++    ImGui::SameLine();
++    if (ImGui::RadioButton("Tilt-shift (miniature)", g_post.dofMode == 1)) {
++        g_post.dofMode = 1;
++        ApplyPost();
++        RuntimeConfigFile::SetVideoNumber("dof_mode", 1.0f);
++    }
++    EffectSlider("Blur strength", "dof_strength", g_post.dofStrength, 0, 100);
++    if (g_post.dofMode == 0) {
++        EffectCheckbox("Auto focus (centre of the picture)", "dof_auto_focus", g_post.dofAutoFocus);
++        ImGui::BeginDisabled(g_post.dofAutoFocus);
++        EffectSlider("Focus distance", "dof_focus_distance", g_post.dofFocusDistance, 1, 300, "%d");
++        ImGui::EndDisabled();
++        EffectSlider("Sharp range", "dof_focus_range", g_post.dofFocusRange, 0, 100);
++        EffectCheckbox("Blur near objects too", "dof_near_blur", g_post.dofNearBlur);
++        ImGui::TextDisabled("Blurs what is far from the focus. Menus and text stay sharp.");
++    } else {
++        EffectSlider("Sharp band position", "tilt_center", g_post.tiltCenter, 0, 100);
++        EffectSlider("Sharp band height", "tilt_width", g_post.tiltWidth, 0, 100);
++        ImGui::TextDisabled("Blurs the top and bottom of the picture: the town looks like a model.");
++    }
 +    ImGui::EndDisabled();
 +}
 +
@@ -19218,7 +19275,7 @@ index 6c2083a..7b75908 100644
  #if defined(__APPLE__)
  bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
  #endif
-@@ -177,12 +1164,14 @@ Clock::time_point g_bootShaderWaitStart{};
+@@ -177,12 +1221,14 @@ Clock::time_point g_bootShaderWaitStart{};
  constexpr uint32_t kBootShaderNoticeThreshold = 100;
  constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
  
@@ -19236,7 +19293,7 @@ index 6c2083a..7b75908 100644
  
  bool IsHighResolutionScale(float scale) {
      return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
-@@ -367,7 +1356,7 @@ void DrawWiiRemoteSetup() {
+@@ -367,7 +1413,7 @@ void DrawWiiRemoteSetup() {
          ImGui::SetTooltip("While no Wii Remote is connected, keep searching for one in pairing mode.\n"
                            "Searching can briefly disturb Bluetooth headphones.");
      }
@@ -19245,7 +19302,7 @@ index 6c2083a..7b75908 100644
      int sensorBar = g_wiiSensorBarAbove ? 1 : 0;
      if (ImGui::Combo("Sensor bar", &sensorBar, "Below TV\0Above TV\0")) {
          g_wiiSensorBarAbove = sensorBar == 1;
-@@ -376,7 +1365,7 @@ void DrawWiiRemoteSetup() {
+@@ -376,7 +1422,7 @@ void DrawWiiRemoteSetup() {
      if (ImGui::IsItemHovered()) {
          ImGui::SetTooltip("Takes effect the next time the game starts.");
      }
@@ -19254,7 +19311,7 @@ index 6c2083a..7b75908 100644
      if (ImGui::SliderInt("Pointer sensitivity", &g_wiiIrSensitivity, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
          RuntimeConfigFile::SetWiiIrSensitivity(g_wiiIrSensitivity);
      }
-@@ -435,7 +1424,19 @@ const char* KeyBindingName(int scancode) {
+@@ -435,7 +1481,19 @@ const char* KeyBindingName(int scancode) {
      }
  }
  
@@ -19275,7 +19332,7 @@ index 6c2083a..7b75908 100644
  struct RebindState {
      bool active = false;
      bool openPopup = false;
-@@ -467,7 +1468,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -467,7 +1525,7 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
      std::copy_n(keys, std::min(count, static_cast<int>(g_rebind.keys.size())), g_rebind.keys.begin());
      g_rebind.mouse = SDL_GetMouseState(nullptr, nullptr);
      const int index = PADGetIndexForPort(g_rebind.port);
@@ -19284,7 +19341,7 @@ index 6c2083a..7b75908 100644
          if (auto* pad = PADGetSDLGamepadForIndex(index)) {
              g_rebind.instance = SDL_GetGamepadID(pad);
              for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-@@ -480,6 +1481,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+@@ -480,6 +1538,18 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
  
  void CompleteRebind(uint32_t value) {
      const auto& capture = g_rebind;
@@ -19303,7 +19360,7 @@ index 6c2083a..7b75908 100644
      if (capture.kind == RebindKind::Controller) {
          const int index = PADGetIndexForPort(capture.port);
          auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-@@ -526,9 +1539,9 @@ void DrawRebindPrompt() {
+@@ -526,9 +1596,9 @@ void DrawRebindPrompt() {
      }
      if (g_rebind.active) {
          ImGui::Text("Rebind: %s", g_rebind.label.c_str());
@@ -19315,7 +19372,7 @@ index 6c2083a..7b75908 100644
                  ? "Press a keyboard key."
                  : "Press a keyboard key or click a mouse button.");
          ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
-@@ -541,9 +1554,9 @@ void DrawRebindPrompt() {
+@@ -541,9 +1611,9 @@ void DrawRebindPrompt() {
          // UI clicks must not become mouse bindings (buttons activate on release).
          const bool overControl = ImGui::IsAnyItemHovered();
          if (g_rebind.active && (clear || remaining <= 0.0f)) {
@@ -19327,7 +19384,7 @@ index 6c2083a..7b75908 100644
              int count = 0;
              const bool* keys = SDL_GetKeyboardState(&count);
              for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)) && g_rebind.active; ++i) {
-@@ -553,9 +1566,10 @@ void DrawRebindPrompt() {
+@@ -553,9 +1623,10 @@ void DrawRebindPrompt() {
              const uint32_t mouse = SDL_GetMouseState(nullptr, nullptr);
              for (int i = 1; i <= 5 && g_rebind.active; ++i)
                  if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
@@ -19339,7 +19396,7 @@ index 6c2083a..7b75908 100644
              auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
              if (pad != nullptr) {
                  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-@@ -579,24 +1593,33 @@ void DrawRebindPrompt() {
+@@ -579,24 +1650,33 @@ void DrawRebindPrompt() {
  void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t target,
                      float width = 220.0f) {
      const std::string caption = std::string(KeyBindingName(scancode)) + "##binding";
@@ -19380,7 +19437,7 @@ index 6c2083a..7b75908 100644
      };
      uint32_t axisCount = 0;
      auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
-@@ -625,11 +1648,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
+@@ -625,11 +1705,16 @@ void SetKeyboardActive(uint32_t port, bool active) {
  
  void DrawKeyboardSettings(uint32_t port) {
      PushMenuTextWrap();
@@ -19399,7 +19456,7 @@ index 6c2083a..7b75908 100644
      uint32_t count = 0;
      auto* buttons = PADGetKeyButtonBindings(port, &count);
      ImGui::SeparatorText("Buttons");
-@@ -663,7 +1691,7 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
+@@ -663,7 +1748,7 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
  }
  
  void DrawExpressionSettings() {
@@ -19408,7 +19465,7 @@ index 6c2083a..7b75908 100644
      ImGui::TextDisabled(
          "Optional. An expression overrides nothing: its result is combined with the "
          "button mapping above. Operators ! & | ^ and functions if, min, max, clamp, "
-@@ -709,7 +1737,7 @@ void DrawExpressionSettings() {
+@@ -709,7 +1794,7 @@ void DrawExpressionSettings() {
      for (size_t i = 0; i < InputBindings::kControls.size(); ++i) {
          ImGui::PushID(static_cast<int>(i) + 2000);
          std::string& text = buffers[i];
@@ -19417,7 +19474,7 @@ index 6c2083a..7b75908 100644
          if (ImGui::InputText(InputBindings::kControls[i].label, text.data(), text.capacity() + 1,
                               ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
                               ExpressionResizeCallback, &text)) {
-@@ -727,6 +1755,70 @@ void DrawExpressionSettings() {
+@@ -727,6 +1812,70 @@ void DrawExpressionSettings() {
      }
  }
  
@@ -19488,7 +19545,7 @@ index 6c2083a..7b75908 100644
  void DrawRumbleSettings() {
      ImGui::Separator();
      if (ImGui::Checkbox("Controller vibration", &g_rumbleEnabled)) {
-@@ -782,7 +1874,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+@@ -782,7 +1931,7 @@ void DrawMotionTrickSettings(uint32_t port) {
  
      ImGui::Indent();
      int sensitivity = MotionTrick::Sensitivity();
@@ -19497,7 +19554,7 @@ index 6c2083a..7b75908 100644
      if (ImGui::SliderInt("Sensitivity##motion", &sensitivity, MotionTrick::kMinSensitivity,
                           MotionTrick::kMaxSensitivity, "%d", ImGuiSliderFlags_AlwaysClamp)) {
          MotionTrick::SetSensitivity(sensitivity);
-@@ -793,7 +1885,7 @@ void DrawMotionTrickSettings(uint32_t port) {
+@@ -793,7 +1942,7 @@ void DrawMotionTrickSettings(uint32_t port) {
  
      constexpr float kMeterScale = 1.5f;
      const ImVec2 meterPos = ImGui::GetCursorScreenPos();
@@ -19506,7 +19563,7 @@ index 6c2083a..7b75908 100644
      ImGui::ProgressBar(std::min(status.intensity / kMeterScale, 1.0f), meterSize, "");
      const float thresholdX = meterPos.x + meterSize.x / kMeterScale;
      ImGui::GetWindowDrawList()->AddLine(ImVec2(thresholdX, meterPos.y), ImVec2(thresholdX, meterPos.y + meterSize.y),
-@@ -984,7 +2076,7 @@ void DrawPlayerRow(uint32_t port) {
+@@ -984,7 +2133,7 @@ void DrawPlayerRow(uint32_t port) {
      if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(port))) {
          g_controllerPort = static_cast<int>(port);
      }
@@ -19515,7 +19572,7 @@ index 6c2083a..7b75908 100644
      ImGui::SetNextItemWidth(-FLT_MIN);
      if (ImGui::BeginCombo("##device", preview.c_str())) {
          g_controllerPort = static_cast<int>(port);
-@@ -1020,7 +2112,7 @@ void DrawPlayerRow(uint32_t port) {
+@@ -1020,7 +2169,7 @@ void DrawPlayerRow(uint32_t port) {
  }
  
  void DrawControllerSettings() {
@@ -19524,7 +19581,7 @@ index 6c2083a..7b75908 100644
      for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
          DrawPlayerRow(port);
      }
-@@ -1064,32 +2156,37 @@ void DrawControllerSettings() {
+@@ -1064,32 +2213,37 @@ void DrawControllerSettings() {
      ImGui::Spacing();
      controller_mapping_wizard::DrawSetupList();
      DrawWiiRemoteSetup();
@@ -19567,7 +19624,7 @@ index 6c2083a..7b75908 100644
          const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
          MusicAttenuation::SetVoicesVolume(volume);
          RuntimeConfigFile::SetVoicesVolume(volume);
-@@ -1101,7 +2198,7 @@ void DrawAudioSettings() {
+@@ -1101,7 +2255,7 @@ void DrawAudioSettings() {
      }
      ImGui::SameLine();
      DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
@@ -19576,7 +19633,7 @@ index 6c2083a..7b75908 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
          // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
-@@ -1114,6 +2211,9 @@ void DrawAudioSettings() {
+@@ -1114,6 +2268,9 @@ void DrawAudioSettings() {
              "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
              "suspect an audio problem; the mix then runs inline as it used to.");
      }
@@ -19586,7 +19643,7 @@ index 6c2083a..7b75908 100644
      ImGui::Separator();
      if (ImGui::Checkbox("Mute game music while external media is playing",
                          &g_attenuateMusicWhenMediaPlays)) {
-@@ -1144,34 +2244,293 @@ void DrawAudioSettings() {
+@@ -1144,27 +2301,283 @@ void DrawAudioSettings() {
      }
  }
  
@@ -19660,6 +19717,7 @@ index 6c2083a..7b75908 100644
 -    ImGui::TextDisabled("Keep the current aspect ratio with black bars when the window has another shape.");
 -    ImGui::Separator();
 -    struct EffectFlag {
+-        const char* label;
 +}
 +
 +// The game's language, as the console reports it (SCGetLanguage, in hle/sc.cpp). The game reads it
@@ -19669,21 +19727,16 @@ index 6c2083a..7b75908 100644
 +// Options > Interface > Language in the game.
 +void DrawLanguageChoice() {
 +    struct Choice {
-         const char* label;
--        uint32_t flag;
++        const char* label;
 +        const char* configName;
-     };
--    static constexpr std::array<EffectFlag, 1> kEffectFlags = {{
--        {"Disable bloom", 0x10u},
++    };
 +    static constexpr std::array<Choice, 5> kAllChoices{{
 +        {"English", "english"},
 +        {"Espanol", "spanish"},
 +        {"Francais", "french"},
 +        {"Deutsch", "german"},
 +        {"Italiano", "italian"},
-     }};
--
--    for (const auto& effect : kEffectFlags) {
++    }};
 +    static const std::vector<Choice> kChoices = [] {
 +        std::vector<Choice> choices;
 +        if (!IsLifeKingGame()) {
@@ -19887,20 +19940,20 @@ index 6c2083a..7b75908 100644
 +    ImGui::Separator();
 +    struct EffectFlag {
 +        const char* label;
-+        uint32_t flag;
-+    };
-+    static constexpr std::array<EffectFlag, 1> kEffectFlags = {{
-+        {"Disable bloom", 0x10u},
-+    }};
-+
-+    for (const auto& effect : kEffectFlags) {
+         uint32_t flag;
+     };
+     static constexpr std::array<EffectFlag, 1> kEffectFlags = {{
+@@ -1172,6 +2585,9 @@ void DrawGraphicsSettings() {
+     }};
+ 
+     for (const auto& effect : kEffectFlags) {
 +        if (foreignGame) {
 +            break;
 +        }
          bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
          if (ImGui::Checkbox(effect.label, &disabled)) {
              if (disabled) {
-@@ -1183,8 +2542,10 @@ void DrawGraphicsSettings() {
+@@ -1183,8 +2599,10 @@ void DrawGraphicsSettings() {
              RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
          }
      }
@@ -19913,7 +19966,7 @@ index 6c2083a..7b75908 100644
      static constexpr const char* kDisplayModes[] = {
          "Windowed",
          "Borderless fullscreen",
-@@ -1205,13 +2566,48 @@ void DrawGraphicsSettings() {
+@@ -1205,13 +2623,48 @@ void DrawGraphicsSettings() {
              "Requests the closest native-resolution display mode to the output frame "
              "rate (60 Hz, or the frame interpolation target).");
      }
@@ -19965,7 +20018,7 @@ index 6c2083a..7b75908 100644
          for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
              const bool selected = g_frameInterpolationMode == mode;
              if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
-@@ -1235,7 +2631,7 @@ void DrawGraphicsSettings() {
+@@ -1235,7 +2688,7 @@ void DrawGraphicsSettings() {
              aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
          }
      }
@@ -19974,7 +20027,7 @@ index 6c2083a..7b75908 100644
      ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
      ImGui::PopTextWrapPos();
  #if defined(__APPLE__)
-@@ -1285,8 +2681,108 @@ void DrawGraphicsSettings() {
+@@ -1285,8 +2738,108 @@ void DrawGraphicsSettings() {
      if (ImGui::Checkbox("Show FPS", &g_showFps)) {
          RuntimeConfigFile::SetShowFps(g_showFps);
      }
@@ -20085,7 +20138,7 @@ index 6c2083a..7b75908 100644
  }
  
  void DrawFpsOverlay() {
-@@ -1297,13 +2793,14 @@ void DrawFpsOverlay() {
+@@ -1297,13 +2850,14 @@ void DrawFpsOverlay() {
      const bool interpolationInactive = targetFps > 60 && !aurora_display_shows_interpolation();
      const bool unevenPacing =
          !g_vsync && !interpolationInactive && refreshRate > 0.0 && targetFps > refreshRate + 1.0;
@@ -20103,7 +20156,7 @@ index 6c2083a..7b75908 100644
      ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
      ImGui::SetNextWindowBgAlpha(0.55f);
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
-@@ -1329,6 +2826,9 @@ void DrawFpsOverlay() {
+@@ -1329,6 +2883,9 @@ void DrawFpsOverlay() {
                                     presentTiming.effectiveFramesPerSecond);
              }
          }
@@ -20113,7 +20166,7 @@ index 6c2083a..7b75908 100644
          if (interpolationInactive) {
              ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
                                 "%u FPS interpolation has no effect on a %.0f Hz display.", targetFps,
-@@ -1350,11 +2850,11 @@ void DrawShaderCompilationStatus() {
+@@ -1350,11 +2907,11 @@ void DrawShaderCompilationStatus() {
          return;
      }
  
@@ -20128,7 +20181,7 @@ index 6c2083a..7b75908 100644
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
                                          ImGuiWindowFlags_NoDecoration |
                                          ImGuiWindowFlags_NoFocusOnAppearing |
-@@ -1390,7 +2890,7 @@ void DrawStartupScreen() {
+@@ -1390,7 +2947,7 @@ void DrawStartupScreen() {
                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
      if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
          ImGui::SetWindowFontScale(1.25f);
@@ -20137,7 +20190,7 @@ index 6c2083a..7b75908 100644
          const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
          const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
          const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-@@ -1438,9 +2938,9 @@ void DrawExitPrompt() {
+@@ -1438,9 +2995,9 @@ void DrawExitPrompt() {
      if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
      if (!ImGui::BeginPopupModal(kTitle, &g_exitPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
      ImGui::TextUnformatted("Quit the game?");
@@ -20149,7 +20202,7 @@ index 6c2083a..7b75908 100644
      if (!g_exitPromptOpen) ImGui::CloseCurrentPopup();
      ImGui::EndPopup();
  }
-@@ -1451,100 +2951,203 @@ void DrawRestartPrompt() {
+@@ -1451,100 +3008,203 @@ void DrawRestartPrompt() {
      if (!ImGui::BeginPopupModal(kTitle, &g_restartPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
      ImGui::TextUnformatted(g_wiiRemotesEnabled ? "Wii Remotes will be used after you restart the game."
                                                 : "Wii Remotes will stop being used after you restart the game.");
@@ -20428,7 +20481,7 @@ index 6c2083a..7b75908 100644
  }
  
  // Steam's desktop layout maps B to Escape on Valve controllers.
-@@ -1614,8 +3217,428 @@ void ApplyInputBlockState() {
+@@ -1614,8 +3274,428 @@ void ApplyInputBlockState() {
  }
  } // namespace
  
@@ -20857,7 +20910,7 @@ index 6c2083a..7b75908 100644
      InputBindings::Reload();
      controller_mapping_wizard::LoadPersistedMappings();
      ApplyConfiguredMappings();
-@@ -1627,6 +3650,23 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1627,6 +3707,23 @@ void InitializeRuntimeSettings() noexcept {
      MusicAttenuation::SetVoicesVolume(static_cast<float>(g_voicesVolumePercent) / 100.0f);
      MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
      RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
@@ -20881,7 +20934,7 @@ index 6c2083a..7b75908 100644
  #if defined(__APPLE__)
      aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
  #endif
-@@ -1647,6 +3687,8 @@ void InitializeRuntimeSettings() noexcept {
+@@ -1647,6 +3744,8 @@ void InitializeRuntimeSettings() noexcept {
  }
  
  void HandleEvents(const AuroraEvent* events) noexcept {
@@ -20890,7 +20943,7 @@ index 6c2083a..7b75908 100644
      if (!events) {
          return;
      }
-@@ -1658,11 +3700,35 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1658,11 +3757,35 @@ void HandleEvents(const AuroraEvent* events) noexcept {
              continue;
          }
          controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -20927,7 +20980,7 @@ index 6c2083a..7b75908 100644
          if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
              SetTopBarVisible(!g_topBarVisible);
              ApplyInputBlockState();
-@@ -1680,7 +3746,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+@@ -1680,7 +3803,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                  g_exitPromptOpen = false;
              } else if (g_topBarVisible) {
                  SetTopBarVisible(false);
@@ -20938,7 +20991,7 @@ index 6c2083a..7b75908 100644
                  g_exitPromptOpen = true;
              }
              ApplyInputBlockState();
-@@ -1714,6 +3782,7 @@ void ReleaseControllers() noexcept {
+@@ -1714,6 +3839,7 @@ void ReleaseControllers() noexcept {
  }
  
  void Draw() noexcept {
@@ -20946,7 +20999,7 @@ index 6c2083a..7b75908 100644
      // ImGui is only touched on this thread; the render worker replays a frozen copy.
      ApplyConfiguredMappings();
      PersistDisplayModeIfChanged();
-@@ -1723,15 +3792,32 @@ void Draw() noexcept {
+@@ -1723,15 +3849,32 @@ void Draw() noexcept {
          DrawShaderCompilationStatus();
      }
      DrawFpsOverlay();

@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..66ef393 100644
+index 0f2a02a..06416cc 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,107 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,117 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -138,6 +138,16 @@ index 0f2a02a..66ef393 100644
 +  float gradeLutStrength;   // 0..1: mix of the colour look-up table
 +  char gradeLutPath[512];   // UTF-8 path of a LUT strip PNG (N*N x N, N = 16..64), empty = none
 +  bool gradeUi;
++  // Depth of field (needs the 3D scene's depth) or tilt-shift (a blur above and below a band):
++  bool dof;
++  int dofMode;              // 0 = depth of field, 1 = tilt-shift (miniature look)
++  float dofStrength;        // 0..1: largest blur
++  bool dofAutoFocus;        // focus on what is at the centre of the picture
++  float dofFocusDistance;   // manual focus, in world units of the game, 1..300
++  float dofFocusRange;      // 0..1: depth around the focus that stays sharp
++  bool dofNearBlur;         // blur what is nearer than the focus too
++  float tiltCenter;         // tilt-shift: height of the sharp band, 0 = top .. 1 = bottom
++  float tiltWidth;          // tilt-shift: height of the sharp band, 0..1 of the picture
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -6042,14 +6052,15 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..5e1fe67
+index 0000000..bbecd6d
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,682 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
 +//     optional colour look-up table (LUT strip PNG, as ReShade's LUT.fx uses).
++//   - Depth of field (from the scene depth, auto focus at the centre) or tilt-shift (miniature look).
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
 +// The 3D effects leave the game's 2D UI as it is (post_common.hpp ui_mask).
 +
@@ -6206,6 +6217,142 @@ index 0000000..5e1fe67
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// Depth of field / tilt-shift. Pass 1 (auto focus, 1x1): the mean view distance at the centre of
++// the picture, eased over time (ping-pong of two 1x1 textures). Pass 2 (CoC, RG16F at the picture
++// size): blur radius in pixels and the UI mask. Pass 3: a 40-tap golden-angle disc gather; a tap
++// counts only if its own blur reaches the centre (sharp things do not bleed into the blur) and if
++// it is not UI.
++struct FocusUniforms {
++  float proj[4];    // p22, p23, ease (0..1 a frame), unused
++  float centre[4];  // centre in snapshot pixels, spread in pixels, unused
++};
++static_assert(sizeof(FocusUniforms) == 32);
++
++constexpr std::string_view kFocusShader = R"(
++struct FocusUniforms { proj: vec4<f32>, centre: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: FocusUniforms;
++@group(0) @binding(1) var depth_tex: texture_2d<f32>;
++@group(0) @binding(2) var prev_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<i32>(textureDimensions(depth_tex));
++    var sum = 0.0;
++    var n = 0.0;
++    for (var i = 0; i < 25; i++) {
++        let o = vec2<f32>(f32(i % 5) - 2.0, f32(i / 5) - 2.0) * u.centre.z;
++        let p = clamp(vec2<i32>(floor(u.centre.xy + o)), vec2<i32>(0), size - vec2<i32>(1));
++        let raw = textureLoad(depth_tex, p, 0).r;
++        if (raw > 0.000001 && raw < 0.999999) {
++            sum += abs(u.proj.y / (raw - u.proj.x));
++            n += 1.0;
++        }
++    }
++    let prev = textureLoad(prev_tex, vec2<i32>(0, 0), 0).r;
++    if (n < 1.0) {
++        return vec4<f32>(prev, 0.0, 0.0, 1.0);
++    }
++    let measured = sum / n;
++    if (prev <= 0.0) {
++        return vec4<f32>(measured, 0.0, 0.0, 1.0);
++    }
++    return vec4<f32>(mix(prev, measured, u.proj.z), 0.0, 0.0, 1.0);
++}
++)";
++
++struct CocUniforms {
++  float proj[4];  // p22, p23, manual focus distance, focus range
++  float mode[4];  // mode (0 depth, 1 tilt), auto focus, near blur, largest radius in pixels
++  float tilt[4];  // centre, width, has depth, unused
++};
++static_assert(sizeof(CocUniforms) == 48);
++
++constexpr std::string_view kCocShader = R"(
++struct CocUniforms { proj: vec4<f32>, mode: vec4<f32>, tilt: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: CocUniforms;
++@group(0) @binding(1) var depth_tex: texture_2d<f32>;
++@group(0) @binding(2) var focus_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    return fullscreen_vs(id);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let fp = pos.xy;
++    var c = 0.0;
++    if (u.mode.x > 0.5) {
++        let y = fp.y / ui_u.out_size.y;
++        let d = abs(y - u.tilt.x) - u.tilt.y * 0.5;
++        c = smoothstep(0.0, 0.3, d);
++    } else if (u.tilt.z > 0.5) {
++        let sp = ui_u.rect.xy + fp / ui_u.out_size.xy * ui_u.rect.zw;
++        let raw = ui_load(depth_tex, sp).r;
++        var dist = 1e6;
++        if (raw > 0.000001) {
++            dist = abs(u.proj.y / (raw - u.proj.x));
++        }
++        var focus = u.proj.z;
++        if (u.mode.y > 0.5) {
++            let f = textureLoad(focus_tex, vec2<i32>(0, 0), 0).r;
++            if (f > 0.0) {
++                focus = f;
++            }
++        }
++        let rel = (dist - focus) / max(focus, 0.001);
++        let range = u.proj.w;
++        if (rel > 0.0) {
++            c = smoothstep(range, range * 2.0 + 0.6, rel);
++        } else if (u.mode.z > 0.5) {
++            c = smoothstep(range * 0.5, range * 0.5 + 0.4, -rel);
++        }
++    }
++    return vec4<f32>(c * u.mode.w, ui_mask(fp), 0.0, 1.0);
++}
++)";
++
++constexpr std::string_view kDofBlurShader = R"(
++@group(0) @binding(0) var color_tex: texture_2d<f32>;
++@group(0) @binding(1) var coc_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<i32>(textureDimensions(color_tex));
++    let p = vec2<i32>(floor(pos.xy));
++    let center = textureLoad(color_tex, p, 0);
++    let cc = textureLoad(coc_tex, p, 0).rg;
++    if (cc.x < 0.5 || cc.y >= 0.999) {
++        return center;
++    }
++    var sum = center.rgb;
++    var weights = 1.0;
++    for (var i = 0; i < 40; i++) {
++        let r = sqrt((f32(i) + 0.5) / 40.0) * cc.x;
++        let a = f32(i) * 2.39996323;
++        let q = clamp(p + vec2<i32>(round(vec2<f32>(cos(a), sin(a)) * r)), vec2<i32>(0), size - vec2<i32>(1));
++        let tc = textureLoad(coc_tex, q, 0).rg;
++        let w = clamp(tc.x - r + 1.0, 0.0, 1.0) * (1.0 - tc.y);
++        sum += textureLoad(color_tex, q, 0).rgb * w;
++        weights += w;
++    }
++    return vec4<f32>(mix(sum / weights, center.rgb, cc.y), center.a);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6228,6 +6375,22 @@ index 0000000..5e1fe67
 +  wgpu::TextureView lutView;
 +  wgpu::TextureView lutDummyView;
 +  bool loggedGrade = false;
++  // Depth of field
++  wgpu::BindGroupLayout focusLayout;
++  wgpu::RenderPipeline focusPipeline;
++  wgpu::Buffer focusUniforms;
++  Target focus[2];
++  int focusIndex = 0;
++  wgpu::BindGroupLayout cocLayout;
++  wgpu::RenderPipeline cocPipeline;
++  wgpu::Buffer cocUniforms;
++  wgpu::Buffer cocUiUniforms;
++  Target coc;
++  wgpu::BindGroupLayout dofLayout;
++  wgpu::RenderPipeline dofPipeline;
++  wgpu::TextureFormat dofFormat = wgpu::TextureFormat::Undefined;
++  Target dofOutput;
++  bool loggedDof = false;
 +};
 +State g_state;
 +
@@ -6363,6 +6526,106 @@ index 0000000..5e1fe67
 +  return s.gradeOutput.as_source(shown.sampler);
 +}
 +
++bool scene_has_depth(const gx::cel_scene::SceneFrame& scene) {
++  if (!scene.valid || !scene.depth || !scene.hasProjection || scene.width == 0 || scene.height == 0) {
++    return false;
++  }
++  const float* pr = scene.projection;
++  return std::isfinite(pr[4]) && std::isfinite(pr[5]) && std::fabs(pr[5]) > 1e-9f;
++}
++
++TextureWithSampler apply_dof(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                             const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                             const AuroraPostSettings& current) {
++  auto& s = g_state;
++  const bool tilt = current.dofMode == 1;
++  const bool hasDepth = scene_has_depth(scene);
++  if (!tilt && !hasDepth) {
++    return shown;  // no 3D scene this frame (2D screens): nothing to focus on
++  }
++  if (!s.cocLayout) {
++    s.focusLayout = make_layout("DOF focus layout", std::array{uniform_entry(0), texture_entry(1), texture_entry(2)});
++    s.focusPipeline = make_pipeline("DOF focus pipeline", kFocusShader, s.focusLayout, wgpu::TextureFormat::R32Float);
++    s.focusUniforms = make_uniforms("DOF focus uniforms", sizeof(FocusUniforms));
++    for (auto& f : s.focus) {
++      f.ensure("DOF focus", 1, 1, wgpu::TextureFormat::R32Float);
++    }
++    const auto ui = ui_layout_entries();
++    s.cocLayout = make_layout("DOF CoC layout",
++                              std::array{uniform_entry(0), texture_entry(1), texture_entry(2), ui[0], ui[1], ui[2]});
++    s.cocPipeline = make_pipeline("DOF CoC pipeline", with_ui(kCocShader), s.cocLayout, wgpu::TextureFormat::RG16Float);
++    s.cocUniforms = make_uniforms("DOF CoC uniforms", sizeof(CocUniforms));
++    s.cocUiUniforms = make_uniforms("DOF UI uniforms", sizeof(UiUniforms));
++    s.dofLayout = make_layout("DOF blur layout", std::array{texture_entry(0), texture_entry(1)});
++  }
++  if (!s.dofPipeline || s.dofFormat != shown.format) {
++    s.dofPipeline = make_pipeline("DOF blur pipeline", kDofBlurShader, s.dofLayout, shown.format);
++    s.dofFormat = shown.format;
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  s.coc.ensure("DOF CoC", w, h, wgpu::TextureFormat::RG16Float);
++  s.dofOutput.ensure("DOF output", w, h, shown.format);
++  if (!s.loggedDof) {
++    s.loggedDof = true;
++    Log.info("Depth of field on: picture {}x{}, mode {}, depth {}", w, h, tilt ? "tilt-shift" : "depth",
++             hasDepth ? "yes" : "no");
++  }
++  const float* pr = scene.projection;
++  const wgpu::TextureView depthView = hasDepth ? scene.depth : dummy_view(wgpu::TextureFormat::R32Float);
++  // Auto focus: ping-pong of the eased focus distance.
++  const int prev = s.focusIndex;
++  const int next = 1 - prev;
++  if (!tilt && current.dofAutoFocus) {
++    const float rectW = scene.rect.width > 0 ? static_cast<float>(scene.rect.width) : static_cast<float>(scene.width);
++    const float rectH = scene.rect.height > 0 ? static_cast<float>(scene.rect.height) : static_cast<float>(scene.height);
++    const FocusUniforms focusUniforms{
++        .proj = {pr[4], pr[5], 0.08f, 0.f},
++        .centre = {static_cast<float>(scene.rect.x) + rectW * 0.5f, static_cast<float>(scene.rect.y) + rectH * 0.5f,
++                   rectH * 0.02f, 0.f},
++    };
++    g_queue.WriteBuffer(s.focusUniforms, 0, &focusUniforms, sizeof(focusUniforms));
++    draw_fullscreen(encoder, "DOF focus pass", s.focus[next].view, s.focusPipeline,
++                    make_bind_group("DOF focus bind group", s.focusLayout,
++                                    std::array{
++                                        wgpu::BindGroupEntry{.binding = 0, .buffer = s.focusUniforms,
++                                                             .size = sizeof(FocusUniforms)},
++                                        wgpu::BindGroupEntry{.binding = 1, .textureView = depthView},
++                                        wgpu::BindGroupEntry{.binding = 2, .textureView = s.focus[prev].view},
++                                    }));
++    s.focusIndex = next;
++  }
++  // The largest blur: 14 pixels of a 720-line picture at full strength.
++  const float maxRadius = std::max(1.f, current.dofStrength * 14.f * static_cast<float>(h) / 720.f);
++  const CocUniforms cocUniforms{
++      .proj = {hasDepth ? pr[4] : 0.f, hasDepth ? pr[5] : 1.f, current.dofFocusDistance, current.dofFocusRange},
++      .mode = {tilt ? 1.f : 0.f, current.dofAutoFocus ? 1.f : 0.f, current.dofNearBlur ? 1.f : 0.f, maxRadius},
++      .tilt = {current.tiltCenter, current.tiltWidth, hasDepth ? 1.f : 0.f, 0.f},
++  };
++  g_queue.WriteBuffer(s.cocUniforms, 0, &cocUniforms, sizeof(cocUniforms));
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.cocUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.cocUiUniforms, original, scene);
++  draw_fullscreen(encoder, "DOF CoC pass", s.coc.view, s.cocPipeline,
++                  make_bind_group("DOF CoC bind group", s.cocLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.cocUniforms,
++                                                           .size = sizeof(CocUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = depthView},
++                                      wgpu::BindGroupEntry{.binding = 2, .textureView = s.focus[s.focusIndex].view},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  draw_fullscreen(encoder, "DOF blur pass", s.dofOutput.view, s.dofPipeline,
++                  make_bind_group("DOF blur bind group", s.dofLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = s.coc.view},
++                                  }));
++  return s.dofOutput.as_source(shown.sampler);
++}
++
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                                 const AuroraPostSettings& current) {
@@ -6424,13 +6687,20 @@ index 0000000..5e1fe67
 +  clean.gradeHighlights = clampf(clean.gradeHighlights, -1.f, 1.f, 0.f);
 +  clean.gradeFilm = clampf(clean.gradeFilm, 0.f, 1.f, 0.f);
 +  clean.gradeLutStrength = clampf(clean.gradeLutStrength, 0.f, 1.f, 1.f);
++  clean.dofMode = clean.dofMode == 1 ? 1 : 0;
++  clean.dofStrength = clampf(clean.dofStrength, 0.f, 1.f, 0.5f);
++  clean.dofFocusDistance = clampf(clean.dofFocusDistance, 1.f, 300.f, 20.f);
++  clean.dofFocusRange = clampf(clean.dofFocusRange, 0.f, 1.f, 0.3f);
++  clean.tiltCenter = clampf(clean.tiltCenter, 0.f, 1.f, 0.55f);
++  clean.tiltWidth = clampf(clean.tiltWidth, 0.f, 1.f, 0.25f);
 +  clean.gradeLutPath[sizeof(clean.gradeLutPath) - 1] = '\0';
 +  {
 +    std::lock_guard lock(g_settingsMutex);
 +    g_settings = clean;
 +  }
 +  // The 3D-only effects need the scene snapshot to find the UI.
-+  const bool sceneWanted = (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi);
++  const bool sceneWanted =
++      (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi) || clean.dof;
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
 +}
 +
@@ -6447,6 +6717,9 @@ index 0000000..5e1fe67
 +  }
 +  ensure_common();
 +  TextureWithSampler result = shown;
++  if (current.dof && current.dofStrength > 0.f) {
++    result = apply_dof(encoder, result, original, scene, current);
++  }
 +  if (current.grade) {
 +    result = apply_grade(encoder, result, original, scene, current);
 +  }
