@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..e02038f 100644
+index 0f2a02a..3d107fa 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,130 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,131 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -155,6 +155,7 @@ index 0f2a02a..e02038f 100644
 +  bool contactShadows;      // short screen-space shadows from the sun (LifeKing gives the sun)
 +  float contactStrength;    // 0..1
 +  float contactLength;      // world units, 0.1..4
++  bool contactSmooth;       // blur the shadow a little (no dotted pattern)
 +  bool sunRays;             // light shafts from the bright sky, towards the sun
 +  float sunRaysStrength;    // 0..1
 +  float sunRaysLength;      // 0..1
@@ -6307,10 +6308,10 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..ea79845
+index 0000000..c43614f
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1781 @@
+@@ -0,0 +1,1886 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
@@ -6759,16 +6760,19 @@ index 0000000..ea79845
 +  float proj1[4];  // p22, p23, ray length (world units), strength
 +  float size[4];   // snapshot width, height, 1/width, 1/height
 +  float sun[4];    // view-space direction to the sun; w = 1 when normal_tex marks the characters
++  float opt[4];    // x: 0 = one pass, 1 = shadow mask only (r: shadow, g: view distance), 2 = compose
++                   // from the blurred mask (mask_tex)
 +};
-+static_assert(sizeof(ContactUniforms) == 64);
++static_assert(sizeof(ContactUniforms) == 80);
 +
 +constexpr std::string_view kContactShader = R"(
-+struct ContactUniforms { proj0: vec4<f32>, proj1: vec4<f32>, size: vec4<f32>, sun: vec4<f32>, };
++struct ContactUniforms { proj0: vec4<f32>, proj1: vec4<f32>, size: vec4<f32>, sun: vec4<f32>, opt: vec4<f32>, };
 +@group(0) @binding(0) var<uniform> u: ContactUniforms;
 +@group(0) @binding(1) var color_tex: texture_2d<f32>;
 +@group(0) @binding(2) var depth_tex: texture_2d<f32>;
 +@group(0) @binding(3) var fit_tex: texture_2d<f32>;
 +@group(0) @binding(4) var normal_tex: texture_2d<f32>;
++@group(0) @binding(5) var mask_tex: texture_2d<f32>;
 +
 +@vertex
 +fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
@@ -6797,38 +6801,16 @@ index 0000000..ea79845
 +    return vec2<f32>((nx * 0.5 + 0.5) * u.size.x, (0.5 - ny * 0.5) * u.size.y);
 +}
 +
-+@fragment
-+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-+    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
-+    // The UI, also see-through panels (Liara 05/12: the shadows showed through the name entry
-+    // panel): a fade of the whole picture is fitted first (original = scene * k + b, fit pass),
-+    // then any pixel that differs from the (faded) scene by more than a little is UI.
-+    let fit = textureLoad(fit_tex, vec2<i32>(0, 0), 0);
-+    var fk = fit.x;
-+    var fb = fit.yzw;
-+    let plain = fk > 0.985 && max(max(abs(fb.r), abs(fb.g)), abs(fb.b)) < 0.015;
-+    if (plain) {
-+        fk = 1.0;
-+        fb = vec3<f32>(0.0);
-+    }
-+    if (fk < 0.02 || ui_u.out_size.z < 0.5) {
-+        return c;
-+    }
-+    let scene = scene_at(pos.xy);
-+    let diff = abs(ui_load(ui_original_tex, pos.xy).rgb - clamp(scene * fk + fb, vec3<f32>(0.0), vec3<f32>(1.0)));
-+    let ui = smoothstep(0.03, 0.08, max(max(diff.r, diff.g), diff.b));
-+    if (ui >= 1.0) {
-+        return c;
-+    }
-+    let sp = ui_u.rect.xy + pos.xy / ui_u.out_size.xy * ui_u.rect.zw;
++// The shadow of one pixel (sp: snapshot pixel, pos: picture pixel for the noise): (shadow, view distance).
++fn march(sp: vec2<f32>, pos: vec2<f32>) -> vec2<f32> {
 +    let raw = raw_at(sp);
 +    if (raw <= 0.000001 || raw >= 0.999999) {
-+        return c;
++        return vec2<f32>(0.0);
 +    }
 +    let p = view_pos(sp, raw);
 +    let dist = -p.z;
 +    // Interleaved gradient noise: a different start for neighbour pixels, no visible bands.
-+    let noise = fract(52.9829189 * fract(dot(floor(pos.xy), vec2<f32>(0.06711056, 0.00583715))));
++    let noise = fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715))));
 +    let len = u.proj1.z;
 +    let thickness = 0.25 * len + 0.01 * dist;
 +    let bias = 0.02 + 0.002 * dist;
@@ -6886,14 +6868,88 @@ index 0000000..ea79845
 +            }
 +        }
 +    }
-+    // Fades out far away (the game's shadow map covers that) and on the UI.
-+    let fade = 1.0 - smoothstep(40.0, 80.0, dist);
-+    let amount = 0.6 * shadow * u.proj1.w * fade * (1.0 - ui);
++    // Fades out far away (the game's shadow map covers that).
++    return vec2<f32>(shadow * (1.0 - smoothstep(40.0, 80.0, dist)), dist);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    if (u.opt.x > 0.5 && u.opt.x < 1.5) {
++        // Shadow mask for the smoothing blur (the UI is handled when composing).
++        let msp = ui_u.rect.xy + pos.xy / ui_u.out_size.xy * ui_u.rect.zw;
++        return vec4<f32>(march(msp, pos.xy), 0.0, 1.0);
++    }
++    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
++    // The UI, also see-through panels (Liara 05/12: the shadows showed through the name entry
++    // panel): a fade of the whole picture is fitted first (original = scene * k + b, fit pass),
++    // then any pixel that differs from the (faded) scene by more than a little is UI.
++    let fit = textureLoad(fit_tex, vec2<i32>(0, 0), 0);
++    var fk = fit.x;
++    var fb = fit.yzw;
++    let plain = fk > 0.985 && max(max(abs(fb.r), abs(fb.g)), abs(fb.b)) < 0.015;
++    if (plain) {
++        fk = 1.0;
++        fb = vec3<f32>(0.0);
++    }
++    if (fk < 0.02 || ui_u.out_size.z < 0.5) {
++        return c;
++    }
++    let scene = scene_at(pos.xy);
++    let diff = abs(ui_load(ui_original_tex, pos.xy).rgb - clamp(scene * fk + fb, vec3<f32>(0.0), vec3<f32>(1.0)));
++    let ui = smoothstep(0.03, 0.08, max(max(diff.r, diff.g), diff.b));
++    if (ui >= 1.0) {
++        return c;
++    }
++    let sp = ui_u.rect.xy + pos.xy / ui_u.out_size.xy * ui_u.rect.zw;
++    var shadow = 0.0;
++    if (u.opt.x > 1.5) {
++        shadow = textureLoad(mask_tex, vec2<i32>(floor(pos.xy)), 0).r;
++    } else {
++        shadow = march(sp, pos.xy).x;
++    }
++    let amount = 0.6 * shadow * u.proj1.w * (1.0 - ui);
 +    if (plain) {
 +        return vec4<f32>(c.rgb * (1.0 - amount), c.a);
 +    }
 +    // In a fade, only the scene part of the pixel is darkened: (scene * shadow) * k + b.
 +    return vec4<f32>(max(c.rgb - scene * fk * amount, vec3<f32>(0.0)), c.a);
++}
++)";
++
++// Contact shadows, smooth (Liara 05/12: the dotted pattern of the 16-step march with noise): the
++// mask (r: shadow, g: view distance) blurred in 2 separable passes of 13 taps; a tap on another
++// surface (view distance more than 3 % + 0.05 away) or without depth does not count.
++constexpr std::string_view kContactBlurShader = R"(
++@group(0) @binding(0) var<uniform> dir: vec4<f32>;
++@group(0) @binding(1) var mask_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<i32>(textureDimensions(mask_tex));
++    let p = vec2<i32>(floor(pos.xy));
++    let center = textureLoad(mask_tex, p, 0);
++    if (center.g <= 0.0) {
++        return center;
++    }
++    var sum = 0.0;
++    var weight = 0.0;
++    for (var i = -6; i <= 6; i++) {
++        let q = clamp(p + vec2<i32>(dir.xy * f32(i) * dir.z), vec2<i32>(0), size - vec2<i32>(1));
++        let s = textureLoad(mask_tex, q, 0);
++        if (s.g <= 0.0 || abs(s.g - center.g) > 0.03 * center.g + 0.05) {
++            continue;
++        }
++        let w = exp(-f32(i * i) / 18.0);
++        sum += s.r * w;
++        weight += w;
++    }
++    return vec4<f32>(sum / max(weight, 1e-4), center.g, 0.0, 1.0);
 +}
 +)";
 +
@@ -7289,6 +7345,15 @@ index 0000000..ea79845
 +  wgpu::Buffer contactUiUniforms;
 +  Target contactOutput;
 +  Target noNormals;  // contact shadows without the normal buffer: no character marks
++  // Smooth: mask pipeline (RG16Float), blur, the mask and its blurred copy.
++  wgpu::RenderPipeline contactMaskPipeline;
++  wgpu::BindGroupLayout contactBlurLayout;
++  wgpu::RenderPipeline contactBlurPipeline;
++  wgpu::Buffer contactMaskUniforms;
++  wgpu::Buffer contactBlurUniformsH;
++  wgpu::Buffer contactBlurUniformsV;
++  Target contactMask;
++  Target contactMaskBlur;
 +  wgpu::BindGroupLayout fadeFitLayout;
 +  wgpu::RenderPipeline fadeFitPipeline;
 +  Target fadeFit;
@@ -7690,7 +7755,16 @@ index 0000000..ea79845
 +    const auto ui = ui_layout_entries();
 +    s.contactLayout = make_layout("Contact shadows layout", std::array{uniform_entry(0), texture_entry(1),
 +                                                                      texture_entry(2), texture_entry(3),
-+                                                                      texture_entry(4), ui[0], ui[1], ui[2]});
++                                                                      texture_entry(4), texture_entry(5), ui[0], ui[1],
++                                                                      ui[2]});
++    s.contactMaskPipeline = make_pipeline("Contact shadows mask pipeline", with_ui(kContactShader), s.contactLayout,
++                                          wgpu::TextureFormat::RG16Float);
++    s.contactBlurLayout = make_layout("Contact shadows blur layout", std::array{uniform_entry(0), texture_entry(1)});
++    s.contactBlurPipeline = make_pipeline("Contact shadows blur pipeline", kContactBlurShader, s.contactBlurLayout,
++                                          wgpu::TextureFormat::RG16Float);
++    s.contactMaskUniforms = make_uniforms("Contact shadows mask uniforms", sizeof(ContactUniforms));
++    s.contactBlurUniformsH = make_uniforms("Contact shadows blur uniforms (h)", 16);
++    s.contactBlurUniformsV = make_uniforms("Contact shadows blur uniforms (v)", 16);
 +    s.noNormals.ensure("No normals", 1, 1, wgpu::TextureFormat::RGBA8Unorm);
 +    s.fadeFitLayout = make_layout("Fade fit layout", std::array{ui[0], ui[1], ui[2]});
 +    s.fadeFitPipeline =
@@ -7720,6 +7794,7 @@ index 0000000..ea79845
 +      .proj1 = {pr[4], pr[5], current.contactLength, current.contactStrength},
 +      .size = {sw, sh, 1.f / sw, 1.f / sh},
 +      .sun = {scene.sun[0], scene.sun[1], scene.sun[2], scene.normal ? 1.f : 0.f},
++      .opt = {current.contactSmooth ? 2.f : 0.f, 0.f, 0.f, 0.f},
 +  };
 +  g_queue.WriteBuffer(s.contactUniforms, 0, &uniforms, sizeof(uniforms));
 +  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
@@ -7728,21 +7803,52 @@ index 0000000..ea79845
 +  draw_fullscreen(encoder, "Fade fit pass", s.fadeFit.view, s.fadeFitPipeline,
 +                  make_bind_group("Fade fit bind group", s.fadeFitLayout,
 +                                  std::array{uiEntries[0], uiEntries[1], uiEntries[2]}));
++  const wgpu::TextureView normals = scene.normal ? scene.normal : s.noNormals.view;
++  const auto contactGroup = [&](const wgpu::Buffer& uniformBuffer, const wgpu::TextureView& mask) {
++    return make_bind_group("Contact shadows bind group", s.contactLayout,
++                           std::array{
++                               wgpu::BindGroupEntry{.binding = 0, .buffer = uniformBuffer,
++                                                    .size = sizeof(ContactUniforms)},
++                               wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                               wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
++                               wgpu::BindGroupEntry{.binding = 3, .textureView = s.fadeFit.view},
++                               wgpu::BindGroupEntry{.binding = 4, .textureView = normals},
++                               wgpu::BindGroupEntry{.binding = 5, .textureView = mask},
++                               uiEntries[0],
++                               uiEntries[1],
++                               uiEntries[2],
++                           });
++  };
++  if (current.contactSmooth) {
++    // Mask, blur across, blur down (into contactMask again), then compose from it.
++    s.contactMask.ensure("Contact shadows mask", w, h, wgpu::TextureFormat::RG16Float);
++    s.contactMaskBlur.ensure("Contact shadows mask blur", w, h, wgpu::TextureFormat::RG16Float);
++    ContactUniforms maskUniforms = uniforms;
++    maskUniforms.opt[0] = 1.f;
++    g_queue.WriteBuffer(s.contactMaskUniforms, 0, &maskUniforms, sizeof(maskUniforms));
++    // The dotted pattern is a few pixels of the picture wide at any size; 1 pixel a tap up to 1080
++    // lines, more above.
++    const float step = std::max(1.f, static_cast<float>(h) / 1080.f);
++    const std::array<float, 4> across{1.f, 0.f, step, 0.f};
++    const std::array<float, 4> down{0.f, 1.f, step, 0.f};
++    g_queue.WriteBuffer(s.contactBlurUniformsH, 0, across.data(), sizeof(across));
++    g_queue.WriteBuffer(s.contactBlurUniformsV, 0, down.data(), sizeof(down));
++    draw_fullscreen(encoder, "Contact shadows mask pass", s.contactMask.view, s.contactMaskPipeline,
++                    contactGroup(s.contactMaskUniforms, s.noNormals.view));
++    const auto blurGroup = [&](const wgpu::Buffer& uniformBuffer, const wgpu::TextureView& in) {
++      return make_bind_group("Contact shadows blur bind group", s.contactBlurLayout,
++                             std::array{
++                                 wgpu::BindGroupEntry{.binding = 0, .buffer = uniformBuffer, .size = 16},
++                                 wgpu::BindGroupEntry{.binding = 1, .textureView = in},
++                             });
++    };
++    draw_fullscreen(encoder, "Contact shadows blur pass (across)", s.contactMaskBlur.view, s.contactBlurPipeline,
++                    blurGroup(s.contactBlurUniformsH, s.contactMask.view));
++    draw_fullscreen(encoder, "Contact shadows blur pass (down)", s.contactMask.view, s.contactBlurPipeline,
++                    blurGroup(s.contactBlurUniformsV, s.contactMaskBlur.view));
++  }
 +  draw_fullscreen(encoder, "Contact shadows pass", s.contactOutput.view, s.contactPipeline,
-+                  make_bind_group("Contact shadows bind group", s.contactLayout,
-+                                  std::array{
-+                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.contactUniforms,
-+                                                           .size = sizeof(ContactUniforms)},
-+                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
-+                                      wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
-+                                      wgpu::BindGroupEntry{.binding = 3, .textureView = s.fadeFit.view},
-+                                      wgpu::BindGroupEntry{.binding = 4,
-+                                                           .textureView = scene.normal ? scene.normal
-+                                                                                       : s.noNormals.view},
-+                                      uiEntries[0],
-+                                      uiEntries[1],
-+                                      uiEntries[2],
-+                                  }));
++                  contactGroup(s.contactUniforms, current.contactSmooth ? s.contactMask.view : s.noNormals.view));
 +  return s.contactOutput.as_source(shown.sampler);
 +}
 +
