@@ -79,6 +79,7 @@ in the patches of this branch but not yet in a tagged version. Features marked *
     text do not glow.
   - **Contact shadows**: small sharp shadows from the sun where the game's own shadows miss them (feet,
     objects on tables, corners, door niches). Strength and length.
+  - **Sun rays**: shafts of light from the bright sky, from the side of the sun (strength, length).
 - **Cel shading (test)** *(in development)*: flat brightness bands and dark outlines, with a
   "Storybook" look (pencil lines, hatching, paper, watercolour). F8 turns it on
   and off. Menus and text boxes can stay as they are.

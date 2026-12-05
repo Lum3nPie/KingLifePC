@@ -39,10 +39,10 @@ index 8e58167..3fd1402 100644
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/regs.cpp
          ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
 diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..637e7b0 100644
+index 0f2a02a..9295817 100644
 --- a/include/aurora/aurora.h
 +++ b/include/aurora/aurora.h
-@@ -205,6 +205,124 @@ bool aurora_get_metalfx_spatial();
+@@ -205,6 +205,127 @@ bool aurora_get_metalfx_spatial();
  bool aurora_is_metalfx_spatial_supported();
  AuroraMetalFXStatus aurora_get_metalfx_status();
  void aurora_set_resampler(AuroraSampler sampler);
@@ -155,6 +155,9 @@ index 0f2a02a..637e7b0 100644
 +  bool contactShadows;      // short screen-space shadows from the sun (LifeKing gives the sun)
 +  float contactStrength;    // 0..1
 +  float contactLength;      // world units, 0.1..4
++  bool sunRays;             // light shafts from the bright sky, towards the sun
++  float sunRaysStrength;    // 0..1
++  float sunRaysLength;      // 0..1
 +} AuroraPostSettings;
 +void aurora_set_post_settings(const AuroraPostSettings* settings);
 +
@@ -6065,16 +6068,17 @@ index 0000000..d9a16d5
 +} // namespace aurora::webgpu::hdr
 diff --git a/lib/webgpu/post.cpp b/lib/webgpu/post.cpp
 new file mode 100644
-index 0000000..11b6ee1
+index 0000000..c395877
 --- /dev/null
 +++ b/lib/webgpu/post.cpp
-@@ -0,0 +1,1115 @@
+@@ -0,0 +1,1341 @@
 +// LifeKing post effects on the game picture, after cel shading, SSAO and SMAA, before the picture is
 +// scaled to the window (any graphics API). Each effect is off by default and costs nothing while off.
 +//   - Colour grading: exposure, white balance, vibrance, shadows / highlights, film curve, and an
 +//     optional colour look-up table (LUT strip PNG, as ReShade's LUT.fx uses).
 +//   - Depth of field (from the scene depth, auto focus at the centre) or tilt-shift (miniature look).
 +//   - Contact shadows: a short ray from each pixel towards the sun in the depth (screen space).
++//   - Sun rays: the bright sky (depth = background), blurred along lines from the sun's place on screen.
 +//   - Bloom: soft threshold, mip chain (13-tap down, tent up, as in "Next generation post
 +//     processing in Call of Duty: Advanced Warfare", Jimenez 2014), screen blend in linear light.
 +//   - Sharpening: AMD FidelityFX Contrast Adaptive Sharpening (CAS, MIT), the "sharpen only" form.
@@ -6586,6 +6590,101 @@ index 0000000..11b6ee1
 +}
 +)";
 +
++// ---------------------------------------------------------------------------------------------
++// Sun rays (half size). Mask: the sky (no depth) that is not UI, its light over a threshold. Blur:
++// 48 samples along the line to the sun's place on screen (the projected sun direction; when the sun
++// is far off screen or behind the camera, a point 3 screen widths away in its direction, so the rays come
++// in from that side). Composite: screen blend with a warm tint, UI kept.
++struct RaysUniforms {
++  float light[4];   // sun on the mask texture (uv), length (part of the way to the sun), unused
++  float params[4];  // strength, unused x3
++};
++static_assert(sizeof(RaysUniforms) == 32);
++
++constexpr std::string_view kRaysMaskShader = R"(
++struct RaysUniforms { light: vec4<f32>, params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: RaysUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var depth_tex: texture_2d<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let fp = pos.xy * 2.0;
++    let sp = ui_u.rect.xy + fp / ui_u.out_size.xy * ui_u.rect.zw;
++    let dsize = vec2<i32>(textureDimensions(depth_tex));
++    let raw = textureLoad(depth_tex, clamp(vec2<i32>(floor(sp)), vec2<i32>(0), dsize - vec2<i32>(1)), 0).r;
++    // The sky: no depth, or a sky dome far away (more than 250 world units).
++    if (raw > 0.000001 && abs(u.params.z / (raw - u.params.y)) < 250.0) {
++        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
++    }
++    let csize = vec2<i32>(textureDimensions(color_tex));
++    let c = textureLoad(color_tex, clamp(vec2<i32>(floor(fp)), vec2<i32>(0), csize - vec2<i32>(1)), 0).rgb;
++    let lin = pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
++    let l = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
++    return vec4<f32>(lin * smoothstep(0.25, 0.8, l) * (1.0 - ui_mask(fp)), 1.0);
++}
++)";
++
++constexpr std::string_view kRaysBlurShader = R"(
++struct RaysUniforms { light: vec4<f32>, params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: RaysUniforms;
++@group(0) @binding(1) var mask_tex: texture_2d<f32>;
++@group(0) @binding(2) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((id << 1u) & 2u), f32(id & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<f32>(textureDimensions(mask_tex));
++    let uv = pos.xy / size;
++    // At most 0.6 of the screen per pixel, so a far sun does not smear the whole sky.
++    var delta = (u.light.xy - uv) * u.light.z;
++    let len = length(delta);
++    if (len > 0.6) {
++        delta = delta * (0.6 / len);
++    }
++    let noise = fract(52.9829189 * fract(dot(floor(pos.xy), vec2<f32>(0.06711056, 0.00583715))));
++    var sum = vec3<f32>(0.0);
++    var decay = 1.0;
++    var total = 0.0;
++    for (var i = 0; i < 48; i++) {
++        let t = (f32(i) + noise) / 48.0;
++        sum += textureSampleLevel(mask_tex, samp, uv + delta * t, 0.0).rgb * decay;
++        total += decay;
++        decay *= 0.96;
++    }
++    return vec4<f32>(sum / total, 1.0);
++}
++)";
++
++constexpr std::string_view kRaysCompositeShader = R"(
++struct RaysUniforms { light: vec4<f32>, params: vec4<f32>, };
++@group(0) @binding(0) var<uniform> u: RaysUniforms;
++@group(0) @binding(1) var color_tex: texture_2d<f32>;
++@group(0) @binding(2) var rays_tex: texture_2d<f32>;
++@group(0) @binding(3) var samp: sampler;
++
++@vertex
++fn vs_main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> { return fullscreen_vs(id); }
++
++@fragment
++fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    let full = vec2<f32>(textureDimensions(color_tex));
++    let rays = textureSampleLevel(rays_tex, samp, pos.xy / full, 0.0).rgb * vec3<f32>(1.0, 0.92, 0.75) * u.params.x;
++    let c = textureLoad(color_tex, vec2<i32>(floor(pos.xy)), 0);
++    let lin = pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
++    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - lin) * (vec3<f32>(1.0) - clamp(rays, vec3<f32>(0.0), vec3<f32>(1.0)));
++    return vec4<f32>(mix(pow(lit, vec3<f32>(1.0 / 2.2)), c.rgb, ui_mask(pos.xy)), c.a);
++}
++)";
++
 +struct State {
 +  wgpu::Buffer uiUniforms;
 +  // Sharpening
@@ -6650,6 +6749,20 @@ index 0000000..11b6ee1
 +  wgpu::Buffer contactUiUniforms;
 +  Target contactOutput;
 +  bool loggedContact = false;
++  // Sun rays
++  wgpu::BindGroupLayout raysMaskLayout;
++  wgpu::RenderPipeline raysMaskPipeline;
++  wgpu::BindGroupLayout raysBlurLayout;
++  wgpu::RenderPipeline raysBlurPipeline;
++  wgpu::BindGroupLayout raysCompositeLayout;
++  wgpu::RenderPipeline raysCompositePipeline;
++  wgpu::TextureFormat raysFormat = wgpu::TextureFormat::Undefined;
++  wgpu::Buffer raysUniforms;
++  wgpu::Buffer raysUiUniforms;
++  Target raysMask;
++  Target raysBlur;
++  Target raysOutput;
++  bool loggedRays = false;
 +};
 +State g_state;
 +
@@ -7060,6 +7173,116 @@ index 0000000..11b6ee1
 +  return s.contactOutput.as_source(shown.sampler);
 +}
 +
++TextureWithSampler apply_rays(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
++                              const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
++                              const AuroraPostSettings& current) {
++  auto& s = g_state;
++  if (!scene_has_depth(scene) || scene.sun[3] < 0.5f) {
++    return shown;
++  }
++  constexpr auto kRaysTexFormat = wgpu::TextureFormat::RGBA16Float;
++  if (!s.raysMaskLayout) {
++    const auto ui = ui_layout_entries();
++    s.raysMaskLayout =
++        make_layout("Sun rays mask layout", std::array{uniform_entry(0), texture_entry(1), texture_entry(2), ui[0], ui[1], ui[2]});
++    s.raysMaskPipeline =
++        make_pipeline("Sun rays mask pipeline", with_ui(kRaysMaskShader), s.raysMaskLayout, kRaysTexFormat);
++    s.raysBlurLayout =
++        make_layout("Sun rays blur layout", std::array{uniform_entry(0), texture_entry(1, true), sampler_entry(2)});
++    s.raysBlurPipeline = make_pipeline("Sun rays blur pipeline", kRaysBlurShader, s.raysBlurLayout, kRaysTexFormat);
++    s.raysCompositeLayout =
++        make_layout("Sun rays composite layout", std::array{uniform_entry(0), texture_entry(1), texture_entry(2, true),
++                                                            sampler_entry(3), ui[0], ui[1], ui[2]});
++    s.raysUniforms = make_uniforms("Sun rays uniforms", sizeof(RaysUniforms));
++    s.raysUiUniforms = make_uniforms("Sun rays UI uniforms", sizeof(UiUniforms));
++  }
++  if (!s.raysCompositePipeline || s.raysFormat != shown.format) {
++    s.raysCompositePipeline = make_pipeline("Sun rays composite pipeline", with_ui(kRaysCompositeShader),
++                                            s.raysCompositeLayout, shown.format);
++    s.raysFormat = shown.format;
++  }
++  const uint32_t w = shown.size.width;
++  const uint32_t h = shown.size.height;
++  // The sun on screen (NDC). In front of the camera: its projection, kept within 3 screens; behind
++  // it: 3 screens away in the direction of its projected x, y.
++  const float* pr = scene.projection;
++  const float sx = scene.sun[0];
++  const float sy = scene.sun[1];
++  const float sz = scene.sun[2];
++  float nx = pr[0] * sx;
++  float ny = pr[2] * sy;
++  if (sz < -0.02f) {
++    nx = (pr[0] * sx + pr[1] * sz) / -sz;
++    ny = (pr[2] * sy + pr[3] * sz) / -sz;
++  }
++  const float far = std::sqrt(nx * nx + ny * ny);
++  if (!std::isfinite(far) || far < 1e-4f) {
++    nx = 0.f;
++    ny = 1.f;
++  } else if (sz >= -0.02f || far > 6.f) {
++    nx = nx / far * 6.f;
++    ny = ny / far * 6.f;
++  }
++  // NDC of the scene snapshot to uv of the picture (the display copy's rectangle of the snapshot).
++  const float rx = scene.rect.width > 0 ? static_cast<float>(scene.rect.x) : 0.f;
++  const float ry = scene.rect.height > 0 ? static_cast<float>(scene.rect.y) : 0.f;
++  const float rw = scene.rect.width > 0 ? static_cast<float>(scene.rect.width) : static_cast<float>(scene.width);
++  const float rh = scene.rect.height > 0 ? static_cast<float>(scene.rect.height) : static_cast<float>(scene.height);
++  const float lu = ((nx * 0.5f + 0.5f) * static_cast<float>(scene.width) - rx) / rw;
++  const float lv = ((0.5f - ny * 0.5f) * static_cast<float>(scene.height) - ry) / rh;
++  const uint32_t hw = std::max(1u, (w + 1) / 2);
++  const uint32_t hh = std::max(1u, (h + 1) / 2);
++  s.raysMask.ensure("Sun rays mask", hw, hh, kRaysTexFormat);
++  s.raysBlur.ensure("Sun rays blur", hw, hh, kRaysTexFormat);
++  s.raysOutput.ensure("Sun rays output", w, h, shown.format);
++  if (!s.loggedRays) {
++    s.loggedRays = true;
++    Log.info("Sun rays on: picture {}x{}, sun (view) {:.2f} {:.2f} {:.2f}, on screen uv {:.2f} {:.2f}", w, h, sx, sy,
++             sz, lu, lv);
++  }
++  const RaysUniforms uniforms{
++      .light = {lu, lv, 0.25f + 0.75f * current.sunRaysLength, 0.f},
++      .params = {current.sunRaysStrength * 2.f, pr[4], pr[5], 0.f},
++  };
++  g_queue.WriteBuffer(s.raysUniforms, 0, &uniforms, sizeof(uniforms));
++  const UiUniforms ui = make_ui_uniforms(w, h, scene, 1.f);
++  g_queue.WriteBuffer(s.raysUiUniforms, 0, &ui, sizeof(ui));
++  const auto uiEntries = ui_bind_entries(s.raysUiUniforms, original, scene);
++  const wgpu::Sampler sampler = linear_sampler();
++  draw_fullscreen(encoder, "Sun rays mask pass", s.raysMask.view, s.raysMaskPipeline,
++                  make_bind_group("Sun rays mask bind group", s.raysMaskLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.raysUniforms,
++                                                           .size = sizeof(RaysUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .textureView = scene.depth},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  draw_fullscreen(encoder, "Sun rays blur pass", s.raysBlur.view, s.raysBlurPipeline,
++                  make_bind_group("Sun rays blur bind group", s.raysBlurLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.raysUniforms,
++                                                           .size = sizeof(RaysUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = s.raysMask.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .sampler = sampler},
++                                  }));
++  draw_fullscreen(encoder, "Sun rays composite pass", s.raysOutput.view, s.raysCompositePipeline,
++                  make_bind_group("Sun rays composite bind group", s.raysCompositeLayout,
++                                  std::array{
++                                      wgpu::BindGroupEntry{.binding = 0, .buffer = s.raysUniforms,
++                                                           .size = sizeof(RaysUniforms)},
++                                      wgpu::BindGroupEntry{.binding = 1, .textureView = shown.view},
++                                      wgpu::BindGroupEntry{.binding = 2, .textureView = s.raysBlur.view},
++                                      wgpu::BindGroupEntry{.binding = 3, .sampler = sampler},
++                                      uiEntries[0],
++                                      uiEntries[1],
++                                      uiEntries[2],
++                                  }));
++  return s.raysOutput.as_source(shown.sampler);
++}
++
 +TextureWithSampler apply_sharpen(const wgpu::CommandEncoder& encoder, const TextureWithSampler& shown,
 +                                 const TextureWithSampler& original, const gx::cel_scene::SceneFrame& scene,
 +                                 const AuroraPostSettings& current) {
@@ -7129,6 +7352,8 @@ index 0000000..11b6ee1
 +  clean.tiltWidth = clampf(clean.tiltWidth, 0.f, 1.f, 0.25f);
 +  clean.contactStrength = clampf(clean.contactStrength, 0.f, 1.f, 0.5f);
 +  clean.contactLength = clampf(clean.contactLength, 0.1f, 4.f, 1.f);
++  clean.sunRaysStrength = clampf(clean.sunRaysStrength, 0.f, 1.f, 0.5f);
++  clean.sunRaysLength = clampf(clean.sunRaysLength, 0.f, 1.f, 0.5f);
 +  clean.bloomStrength = clampf(clean.bloomStrength, 0.f, 1.f, 0.4f);
 +  clean.bloomThreshold = clampf(clean.bloomThreshold, 0.f, 1.f, 0.6f);
 +  clean.bloomRadius = clampf(clean.bloomRadius, 0.f, 1.f, 0.5f);
@@ -7140,7 +7365,8 @@ index 0000000..11b6ee1
 +  // The 3D-only effects need the scene snapshot to find the UI.
 +  const bool sceneWanted =
 +      (clean.sharpen > 0.f && !clean.sharpenUi) || (clean.grade && !clean.gradeUi) || clean.dof ||
-+      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f);
++      (clean.bloom && clean.bloomStrength > 0.f) || (clean.contactShadows && clean.contactStrength > 0.f) ||
++      (clean.sunRays && clean.sunRaysStrength > 0.f);
 +  gx::cel_scene::set_post_enabled(gx::cel_scene::kPostUserEffects, sceneWanted);
 +}
 +
@@ -7162,6 +7388,9 @@ index 0000000..11b6ee1
 +  }
 +  if (current.dof && current.dofStrength > 0.f) {
 +    result = apply_dof(encoder, result, original, scene, current);
++  }
++  if (current.sunRays && current.sunRaysStrength > 0.f) {
++    result = apply_rays(encoder, result, original, scene, current);
 +  }
 +  if (current.bloom && current.bloomStrength > 0.f) {
 +    result = apply_bloom(encoder, result, original, scene, current);
