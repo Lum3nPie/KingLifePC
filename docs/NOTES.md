@@ -101,7 +101,7 @@ Symptom: frame drops when Chime appears and while a building goes up; the game i
   install does not make text packs yet.
 - KingLife 1.5 commit (2026-12-05, no tag): DLSS mode (render size from the window), DLSS Frame Generation,
   VRR, Frame interpolation removed, Storybook outlines after the AI upscaler (fades, DOF, sun rays, line
-  history), ghosting fix (trail pass), first person mode, DLC choice per kingdom (`port/tools/dlc_choice.nut`).
+  history), ghosting fix (trail pass), first person mode, DLC choice per kingdom (removed 12/12: DLC mandatory).
   Launcher csproj version 1.5.0 (launcher not rebuilt). Patches regenerated (GIT_INDEX_FILE method).
 - Baseline 1.3 commit (2026-12-05): HDR output, picture settings, cel shading (Storybook sliders), MSAA,
   SSAO, Discord status, F9 trace fix, language choice, text log and version 1.3 go into the patches
@@ -194,7 +194,8 @@ The emulated Wii Remote never connects (console.log: "the game refused L2CAP PSM
 - Runtime (nand_isfs.cpp): 0x24 with title hi 0x00010005 reads `<dvd_root>/../dlc/<index>.app`, or `lifeking-mod60/dlc/` (or `LIFEKING_OVERLAY_ROOT/dlc`) when present; 0x13 for the DLC builds the view from `dlc/0001000577464350.tik` (else a view owning everything). A missing pack returns -106 quietly. 0x12 still answers 1 view for every title.
 - `port/tools/install_dlc.py [<folder>]` checks each decrypted content against the TMD SHA-1, copies them to `lifeking-data/dlc/` and reruns `make_fps60_scripts.py`, which now also patches the program scripts of the DLC packs (decompress, same rules, recompress, rebuild the U8 with `u8pack.py`) into `lifeking-mod60/dlc/`. `--remove` goes back to no DLC.
 
-### DLC on/off per kingdom (05/12, Liara)
+### DLC on/off per kingdom (05/12, Liara) — REMOVED 12/12
+- 12/12 (Liara): DLC is mandatory in KingLife Retold. The New Game choice window, the per-save pack list and the "DLC: ..." stamp on the save slots are gone (rules and `dlc_choice.nut` deleted; see git history). Every installed pack is always on; a save made with DLC off gets all packs on its next load (the game's own `updateAllPackageData`). Notes below kept for history.
 - Scripts only (`port/tools/dlc_choice.nut`, rules "DLC choice" in `make_fps60_scripts.py`), applied to the DLC copies of the program scripts only (packs 8-10, `.nut.press`); without DLC the game runs content 2's scripts and has no packs.
 - How the game handles packs: `RegisterPackages(30)` (gameStart, boot) includes `packN/package.nut` for every pack found; each registers `::pack[N] = [name "pN", triggerFlags, addData, unload, updateData]`. `ArchPackageManager` (ProgramArchlordComp) runs `triggerFlags` at New Game / New Game+ / load (SetupGame, PreloadGame, `saveData.updateLoadGame`), `updateAllPackageData` at load. A flag pack sets `GAME_FLAG_*_PACKAGE` (100-115) and `world.updateDungeons(flag)`, which reveals the dungeons whose `game_flag` is that flag (loadComp). Costume packs call `addCharacterModel` + `addModelToCharacter` (once per session: a second `addCharacterModel` returns -1). Each save already stores `::arch.game[slot].packages` (`getPackageList()` names) and `canLoadGame` refuses a save whose packs are missing.
 - Groups: Outfits = 11, 12, 14, 15 (king/minister costumes); Tribes = 3, 4, 5 (Lilty, Selkie, Yuke flags); Quests and places = 2 (shrines), 6, 7 (third shops, park L, houses max), 8 (Infinite Tower), 9 (castle), 10 (library). Every flag pack also opens dungeons. 1 and 13 are empty; 1000 is the game's own free pack (`::arch.pack1000`), never switched off. The `@brief` comments of packs 4-6 are copy-paste errors: trust the flags.
